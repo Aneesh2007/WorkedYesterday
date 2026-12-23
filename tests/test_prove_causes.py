@@ -29,7 +29,23 @@ class ProveCauseTest(ProjectTest):
         self.install("front", "2.0", "import core\nassert core.API == 2, 'mismatch'\nMODE = 'new'\n")
         self.fails(self.python, "app.py")
         # Half an upgrade fails too, with "mismatch", but that is another failure.
-        self.assertProven(self.prove(), "core: 1.0 -> 2.0", "front: 1.0 -> 2.0")
+        report = self.prove()
+        self.assertProven(report, "core: 1.0 -> 2.0", "front: 1.0 -> 2.0")
+        self.assertNotIn("undoing only this fixes it", report)  # both must go back
+
+    def test_upgrade_that_brings_a_helper_package(self):
+        self.make_venv()
+        self.install("front", "1.0", "MODE = 'old'\n")
+        self.write("app.py", "import front\nassert front.MODE == 'old'\n")
+        self.passes(self.python, "app.py")
+        self.install("front", "2.0", "import helper\nMODE = helper.MODE\n")
+        self.install("helper", "2.0", "MODE = 'new'\n")
+        self.fails(self.python, "app.py")
+        report = self.prove()
+        self.assertProven(report, "package front", "package helper")
+        fix = [line for line in report.splitlines() if "undoing only this fixes it" in line]
+        self.assertEqual(len(fix), 1, report)
+        self.assertIn("package front: 1.0 -> 2.0", fix[0])
 
     def test_two_independent_causes(self):
         self.write("a.conf", "1\n")

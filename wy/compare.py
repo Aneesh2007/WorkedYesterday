@@ -7,9 +7,10 @@ cause. So each input of the good run is checked against the disk as it is now.
 
 import difflib
 import os
+import re
 from dataclasses import dataclass, field
 
-from . import snapshot
+from . import packages, snapshot
 
 
 @dataclass
@@ -41,6 +42,12 @@ def compare(store, good, bad):
                     "installed files were edited by hand or reinstalled")
             edited_packages[package].paths.append(path)
         else:
+            if path.startswith(store.root + os.sep) and not packages.SITE_DIR.match(path):
+                entry["project"] = True
+            # Written by the failing run and not read by it first: a result of
+            # the failure, such as pytest's list of failed tests.
+            entry["result"] = (old_hash is None and path not in bad["files"]
+                               and path in bad.get("written", []))
             changes.append(_file_change(path, what, old_hash, entry))
 
     changes += edited_packages.values()
@@ -59,11 +66,30 @@ def _package_changes(good, bad):
         what = (f"installed {new}" if old is None else
                 f"removed (was {old})" if new is None else f"{old} -> {new}")
         if name in used:
-            changes.append(Change("package", name, what, 100, "this command loads it"))
+            score, jump = _version_jump(old, new)
+            changes.append(Change("package", name, what, score,
+                                  f"this command loads it ({jump})"))
         else:
             changes.append(Change("package", name, what, 10,
                                   "this command never opened its files"))
     return changes
+
+
+def _version_jump(old, new):
+    """Under semantic versioning, a new first number may break its users."""
+    if old is None:
+        return 92, "newly installed"
+    if new is None:
+        return 100, "no longer installed"
+    a, b = ([int(n) for n in re.findall(r"\d+", v)[:2]] + [0, 0] for v in (old, new))
+    by_date = a[0] >= 1990  # versions like 2024.7 say nothing about breakage
+    if a[0] != b[0] and not by_date:
+        return 100, "major version change"
+    if a[0] == 0 and a[1] != b[1]:
+        return 99, "0.x versions may break at any release"
+    if a[1] != b[1]:
+        return 96, "minor version change"
+    return 94, "small version change"
 
 
 def _file_changes(good, bad):
@@ -90,7 +116,9 @@ def _file_changes(good, bad):
 
 
 def _file_change(path, what, old_hash, entry):
-    if entry.get("self_modified"):
+    if entry.get("result"):
+        score, why = 5, "the failing run created it"
+    elif entry.get("self_modified"):
         score, why = 15, "the command rewrites this file itself"
     elif entry.get("program"):
         score, why = 85, "this command runs it as a program"

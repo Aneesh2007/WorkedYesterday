@@ -21,6 +21,17 @@ class CauseTest(ProjectTest):
         self.assertTopSuspect(report, "package pricelib: 1.0 -> 2.0")
         self.assertIn("Probably unrelated: unused", report)
 
+    def test_major_upgrade_outranks_a_small_one(self):
+        self.install("aaa", "1.0.0", "")
+        self.install("dated", "2024.1", "")
+        self.install("zzz", "1.9", "OK = 1\n")
+        self.write("app.py", "import aaa, dated, zzz\nzzz.OK\n")
+        self.passes(self.python, "app.py")
+        self.install("aaa", "1.0.1", "")
+        self.install("dated", "2025.1", "")
+        self.install("zzz", "2.0", "")
+        self.assertTopSuspect(self.fails(self.python, "app.py"), "package zzz: 1.9 -> 2.0")
+
     def test_package_removed(self):
         self.install("pricelib", "1.0", "")
         self.write("app.py", "import pricelib\n")

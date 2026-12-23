@@ -1,0 +1,32 @@
+name: test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install strace and allow user namespaces
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy strace
+          sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Tests
+        run: bash tests/run.sh
+      - name: Installs as a normal command
+        run: |
+          pip install -q .
+          cd "$(mktemp -d)"
+          wy run true
+          wy log
+      - name: Benchmark
+        run: python bench/bench.py --workers 4

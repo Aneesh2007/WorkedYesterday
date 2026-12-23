@@ -31,24 +31,36 @@ $ wy prove
 This is a prototype. It needs Linux 5.12 or newer (or WSL 2), Python 3.8 or newer,
 `strace`, and permission to create user namespaces.
 
-## Status
+## Install
 
-| Plan | State |
-|---|---|
-| Week 1: record files, packages and environment | done |
-| Week 2: compare runs and rank causes | done; ranking is weak |
-| Weeks 3 and 4: sandbox and automatic narrowing | done |
-| Week 5: 50 deliberately broken projects | done with small generated projects: 50 of 50 proven |
-| Weeks 6 and 7: speed, README, recorded demo | README done |
-| Try it on 10 real failures | **not started, and the most important** |
+In Linux or WSL. Keep it on the Linux disk; `/mnt/c` is slow.
+
+```
+sudo apt install strace
+git clone https://github.com/Aneesh2007/WorkedYesterday.git ~/wy
+mkdir -p ~/.local/bin && ln -s ~/wy/bin/wy ~/.local/bin/wy
+```
+
+If `wy` isn't found, open a new terminal so `~/.local/bin` is added to your `PATH`.
+
+## Does it work?
+
+| Test | Cause proven | First guess right |
+|---|---|---|
+| 5 real upgrades that broke Flask, Starlette, Typer, Pydantic 1 and urllib3 1 code | 5 of 5 | 4 of 5 |
+| 50 small generated projects, each with 3 to 40 harmless changes | 50 of 50 | 3 of 50 |
+
+The tool was improved while looking at the five real cases, so treat them as
+examples, not as an independent test. It has not been tried on large projects.
 
 ## Use
 
 ```
-bin/wy run <command...>   run a command, remember its inputs, explain a failure
-bin/wy prove [--network]  rerun the last failure in a sandbox to prove its cause
-bin/wy log                list recorded runs
-bin/wy show               summarise what the latest run depended on
+wy run <command...>   run a command, remember its inputs, explain a failure
+wy prove [--network]  rerun the last failure in a sandbox to prove its cause
+wy log                list recorded runs and proven causes
+wy show               summarise what the latest run depended on
+wy clean              forget old runs and free the space they used
 ```
 
 Run a command through `wy` while it works, so there is a success to compare with.
@@ -59,6 +71,7 @@ Run a command through `wy` while it works, so there is a success to compare with
 bash demo/demo.sh     break a sample project and diagnose it (offline)
 bash tests/run.sh     run all tests
 python3 bench/bench.py          break 50 projects and measure (about a minute)
+python3 bench/real.py --download, then without it: five real broken upgrades
 python3 demo/ddmin_steps.py BG  watch the search algorithm step by step
 ```
 

@@ -21,6 +21,16 @@ class BehaviourTest(ProjectTest):
         self.write("extra.conf", "x\n")
         self.assertTopSuspect(self.fails("sh", "run.sh"), "file extra.conf: appeared")
 
+    def test_file_made_by_the_failure_is_not_a_suspect(self):
+        self.write("conf", "good\n")
+        self.write("run.sh", "[ -e failures.txt ]; grep -q good conf && exit 0\n"
+                             "echo conf > failures.txt; exit 1\n")
+        self.passes("sh", "run.sh")
+        self.write("conf", "evil\n")
+        report = self.fails("sh", "run.sh")
+        self.assertTopSuspect(report, "file conf: modified")
+        self.assertIn("Probably unrelated: failures.txt", report)
+
     def test_environment_change_hides_the_value(self):
         self.write("run.sh", '[ "$API_TOKEN" = hunter2 ]\n')
         self.passes("sh", "run.sh", API_TOKEN="hunter2", OTHER="1")

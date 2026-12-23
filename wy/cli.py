@@ -1,4 +1,4 @@
-"""The command line: wy run, wy prove, wy log, wy show."""
+"""The command line: wy run, wy prove, wy log, wy show, wy clean."""
 
 import os
 import shlex
@@ -13,6 +13,7 @@ usage:
   wy prove [--network]  rerun the last failure in a sandbox to prove its cause
   wy log                list recorded runs
   wy show               summarise what the latest run depended on
+  wy clean              forget old runs and free the space they used
 """
 
 
@@ -99,6 +100,9 @@ def prove_cause(network):
     if live:
         print("\r\033[K", end="", file=sys.stderr)
     explain(store, verdict, network)
+    bad["verdict"] = [f"{c.kind} {shorten(c.name, store.root)}: {c.what}"
+                      for cause in verdict.causes for c in cause.fixes or cause.changes]
+    store.save_run(bad)
     say(f"\n[wy] {verdict.experiments} test runs in {time.monotonic() - started:.1f}s, "
         f"{len(lab.changes)} change(s) tested.")
     return 0 if verdict.status == "proven" else 1
@@ -125,7 +129,10 @@ def explain(store, verdict, network):
         together = " (these cause it together)" if len(cause.changes) > 1 else ""
         say(f"\n[wy] PROVEN CAUSE{many}{together}")
         for change in cause.changes:
-            say(f"       {change.kind} {shorten(change.name, store.root)}: {change.what}")
+            enough = "   <- undoing only this fixes it" if (
+                len(cause.changes) > 1 and change in cause.fixes) else ""
+            say(f"       {change.kind} {shorten(change.name, store.root)}: "
+                f"{change.what}{enough}")
             for line in compare.text_diff(store, change):
                 say(f"         {line}")
         say(f"     leads to: {cause.error or 'a failure with no message'}")
@@ -140,6 +147,15 @@ def log():
         result = "ok    " if entry["exit_code"] == 0 else "FAILED"
         print(f"{when(entry['finished'])}  {result}  {entry['duration']:6.2f}s  "
               f"{shlex.join(entry['argv'])}")
+        for cause in entry.get("verdict", []):
+            print(f"{'':21}proven cause: {cause}")
+    return 0
+
+
+def clean():
+    runs, objects, size = snapshot.Store.locate(os.getcwd()).clean()
+    print(f"Deleted {runs} old run(s) and {objects} stored object(s), "
+          f"freeing {size / 1e6:.1f} MB.")
     return 0
 
 
@@ -174,6 +190,8 @@ def main(args=None):
             return log()
         if args == ["show"]:
             return show()
+        if args == ["clean"]:
+            return clean()
     except tracer.TraceError as error:
         say(f"[wy] {error}")
         return 127

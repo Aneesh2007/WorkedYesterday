@@ -78,7 +78,10 @@ def run(argv, cwd, env, edits, writable, network, timeout):
             output.seek(max(0, output.seek(0, os.SEEK_END) - OUTPUT_TAIL))
             text = output.read().decode("utf-8", "replace")
     if not started:
-        raise SandboxError("could not set up the sandbox:\n" + text.strip())
+        hint = ("\n\nThis system does not let ordinary users create namespaces. On Ubuntu, "
+                "allow it\nwith: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0"
+                if "Operation not permitted" in text or "Permission denied" in text else "")
+        raise SandboxError("could not set up the sandbox:\n" + text.strip() + hint)
     return Result(code, text)
 
 

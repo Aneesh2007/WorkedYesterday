@@ -22,6 +22,8 @@ from . import packages
 
 MAX_STORED_SIZE = 5 * 1024 * 1024
 MAX_PACKAGE_FILE = 64 * 1024 * 1024  # compiled libraries can be large
+MAX_RUNS = 100      # clean up by itself once there are more runs than this
+GRACE = 60 * 60     # never delete an object used this recently (seconds)
 
 # Hashed, but not copied: only the operating system's package manager edits these.
 SYSTEM_ROOTS = ("/usr/", "/lib", "/bin/", "/sbin/", "/opt/", "/snap/", "/nix/")
@@ -134,7 +136,7 @@ class Store:
 
     def put(self, data, digest):
         path = self.object_path(digest)
-        if not os.path.exists(path):  # same content is only ever stored once
+        if not self.freshen(digest):  # same content is only ever stored once
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path + ".tmp", "wb") as f:
                 f.write(zlib.compress(data, 1))
@@ -149,6 +151,14 @@ class Store:
 
     def has(self, digest):
         return digest is not None and os.path.exists(self.object_path(digest))
+
+    def freshen(self, digest):
+        """Mark an object as in use. False if we do not have it."""
+        try:
+            os.utime(self.object_path(digest))
+            return True
+        except OSError:
+            return False
 
     def add(self, path, keep_up_to=0):
         """Hash a file, storing its contents if it is at most keep_up_to bytes.
@@ -165,7 +175,7 @@ class Store:
         keep = info.st_size <= keep_up_to
         state = [info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino]
         cached = self.index.get(path)
-        if cached and cached[:4] == state and (not keep or self.has(cached[4])):
+        if cached and cached[:4] == state and (not keep or self.freshen(cached[4])):
             return cached[4], info
         if keep:
             found = read_file(path)
@@ -230,6 +240,47 @@ class Store:
                 with open(os.path.join(folder, name)) as f:
                     yield json.load(f)
 
+    def clean(self, keep=5, grace=GRACE):
+        """Forget old runs, then delete the objects that no run needs any more.
+
+        Returns (runs deleted, objects deleted, bytes freed).
+        """
+        kept, counts, succeeded, dropped = [], {}, set(), 0
+        for run in self.runs():  # newest first
+            command = (tuple(run["argv"]), run["cwd"])
+            counts[command] = counts.get(command, 0) + 1
+            # Always keep the last success: it is what failures compare with.
+            last_success = run["exit_code"] == 0 and command not in succeeded
+            if last_success:
+                succeeded.add(command)
+            if last_success or counts[command] <= keep:
+                kept.append(run)
+            else:
+                os.unlink(os.path.join(self.dir, "runs", run["id"] + ".json"))
+                dropped += 1
+
+        # Mark: collect everything the remaining runs refer to.
+        needed = set()
+        for run in kept:
+            needed.update(run["env"].values())
+            needed.update(entry["hash"] for entry in run["files"].values())
+            for tree in run.get("trees", {}).values():
+                if tree not in needed:
+                    needed.add(tree)
+                    needed.update(digest for digest, _ in (self.get_tree(tree) or {}).values())
+
+        # Sweep: delete the rest, unless another wy may be using it right now.
+        deleted = freed = 0
+        for folder, _, names in os.walk(os.path.join(self.dir, "objects")):
+            for name in names:
+                path = os.path.join(folder, name)
+                info = os.stat(path)
+                if (os.path.basename(folder) + name not in needed
+                        and info.st_mtime <= time.time() - grace):
+                    os.unlink(path)
+                    deleted, freed = deleted + 1, freed + info.st_size
+        return dropped, deleted, freed
+
     def last_success(self, argv, cwd):
         return next((r for r in self.runs() if r["exit_code"] == 0
                      and r["argv"] == argv and r["cwd"] == cwd), None)
@@ -245,6 +296,7 @@ def take(store, argv, trace, duration, previous=None):
         "argv": argv,
         "cwd": os.getcwd(),
         "exit_code": trace.exit_code,
+        "written": sorted(p for p in trace.writes if os.path.isfile(p)),
         "finished": finished,
         "duration": duration,
         "env": save_env(store),
@@ -252,6 +304,8 @@ def take(store, argv, trace, duration, previous=None):
     }
     store.save_index()
     store.save_run(run)
+    if len(os.listdir(os.path.join(store.dir, "runs"))) > MAX_RUNS:
+        store.clean()
     return run
 
 

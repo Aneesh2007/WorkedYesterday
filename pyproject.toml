@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "workedyesterday"
+version = "0.1.0"
+description = "Find out why a command that worked yesterday fails today, and prove it"
+readme = "README.md"
+requires-python = ">=3.9"
+classifiers = ["Operating System :: POSIX :: Linux"]
+
+[project.scripts]
+wy = "wy.cli:main"
+
+[tool.setuptools]
+packages = ["wy"]

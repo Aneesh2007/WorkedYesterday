@@ -2,7 +2,8 @@
 
 Work through the lessons in order, with the named file open beside you. Each one
 ends with something to try. Lessons 1 to 5 find what changed. Lessons 6 to 8
-prove which change is to blame.
+prove which change is to blame. Lessons 9 and 10 cover what real packages taught us,
+and how to keep the store small.
 
 Before you start, run the demo from this folder in PowerShell:
 
@@ -225,8 +226,15 @@ modification time (mtime) to anything, so ctime is more trustworthy.
 
 ### Ranking is a guess
 
-Each change gets a score. A package the command loads scores 100. A variable
-that no project file mentions scores 20. These are sensible guesses, not proof,
+Each change gets a score. A package the command loads scores 92 to 100. A variable
+that no project file mentions scores 20.
+
+Packages are ordered by how far the version jumped. Under **semantic versioning**,
+going from 2.x to 3.x means "this may break you", and 8.1.7 to 8.1.8 means "only
+fixes". Two exceptions are built in: versions starting with 0 may break at any
+release, and date versions such as 2024.7 promise nothing.
+
+These are sensible guesses, not proof,
 which is why the output says "not yet proven". In our benchmark the top guess was
 right in only 3 of 50 projects. Lessons 6 to 8 fix that.
 
@@ -433,16 +441,18 @@ hidden among 3 to 40 harmless changes:
 
 | Cause | Projects | Top guess right | Proven exactly | Test runs (median) |
 |---|---|---|---|---|
-| Package upgrade | 10 | 1 | 10 | 13.5 |
+| Package upgrade | 10 | 1 | 10 | 8 |
 | Config edit | 10 | 0 | 10 | 13 |
-| Environment variable | 8 | 0 | 8 | 16 |
-| New file hides a module | 6 | 0 | 6 | 14.5 |
-| Two packages out of step | 6 | 2 | 6 | 25.5 |
-| Config and variable together | 5 | 0 | 5 | 33 |
-| Two separate causes | 5 | 0 | 5 | 23 |
-| **All** | **50** | **3** | **50** | **16** |
+| Environment variable | 8 | 0 | 8 | 8 |
+| New file hides a module | 6 | 0 | 6 | 8 |
+| Two packages out of step | 6 | 2 | 6 | 31.5 |
+| Config and variable together | 5 | 0 | 5 | 36 |
+| Two separate causes | 5 | 0 | 5 | 18 |
+| **All** | **50** | **3** | **50** | **11.5** |
 
-Median time to a proof was 2.2 seconds.
+Median time to a proof was 1.1 seconds. With two or more changes the minimum is 8: four
+controls, one search test, one check that nothing else is wrong and two
+confirmations.
 
 **Read this table with suspicion.** I wrote both the tool and the test, the
 programs are tiny, and nothing in them is flaky. It shows the search works. It
@@ -454,13 +464,93 @@ and try to make `wy` miss it.
 
 ---
 
+## Lesson 9: What real packages taught us
+
+**File: `bench/real.py`**
+
+Five upgrades that really did break people's projects, each tested under pytest
+with everything upgraded at once:
+
+| Project | What broke it | First guess | Proven | Test runs |
+|---|---|---|---|---|
+| Flask 2.2 | Werkzeug 2.2 -> 3.0 | right | yes | 8 |
+| Starlette 0.27 | httpx 0.27 -> 0.28 | right | yes | 8 |
+| Typer 0.12 | Click 8.1 -> 8.2 | wrong (rich) | yes | 8 |
+| Pydantic 1 code | Pydantic 1.10 -> 2.10 | right | yes | 35 |
+| urllib3 1 code | urllib3 1.26 -> 2.2 | right | yes | 8 |
+
+On the first attempt only 1 first guess and 4 proofs were right. We then improved
+the tool while looking at these same five, so the table is not a fair exam. New
+cases would be.
+
+### Causing a failure and fixing it are different questions
+
+Pydantic 2 needs two helper packages that Pydantic 1 didn't. ddmin asks "what must
+be present for this failure?" and correctly answers with all three. A person asks
+"what do I undo?", and the answer is just `pydantic`.
+
+In logic terms, the three together are **sufficient** to cause the failure, and
+undoing `pydantic` is **sufficient** to fix it. So after ddmin finishes, `wy` tries
+undoing each member alone and marks the ones that repair everything:
+
+```
+package pydantic-core: installed 2.27.0
+package pydantic: 1.10.21 -> 2.10.0   <- undoing only this fixes it
+package annotated-types: installed 0.8.0
+```
+
+### A result can look like a cause
+
+After a failure, pytest writes `.pytest_cache/v/cache/lastfailed`. The good run had
+looked for that file and not found it, so it was listed as a suspect. But the
+failing run created it. Now `wy` records what each run writes, and ranks such
+files last.
+
+### Reading the error message
+
+The end of a traceback is where things went wrong. `by_evidence` tests changes
+mentioned near the end first. It is only used to choose the **order** of tests.
+A misleading message costs time but cannot produce a wrong answer. Look for this
+pattern elsewhere: use guesses to go faster, and checks to be right.
+
+**Try it.** Find an upgrade that once broke something for you or a friend, and add
+it to `CASES`. Write down your prediction first.
+
+---
+
+## Lesson 10: Garbage collection
+
+**File: `wy/snapshot.py`, function `Store.clean`**
+
+Every run saves something, so `.wy` grows. Deleting an old run is easy. Deleting
+the objects it used is not, because a newer run may share them.
+
+The answer is **mark and sweep**, which Git and many programming languages use:
+
+1. **Mark.** Start from the runs we keep, and note every object they refer to. A
+   run points to a package's tree, and the tree points to its files.
+2. **Sweep.** Delete every object that was not marked.
+
+**The race.** Suppose a second `wy` has just stored an object but hasn't yet saved
+the run that refers to it. To us it looks like garbage. So we never delete an
+object used in the last hour. When `wy` reuses an old object, it also updates the
+object's date (`freshen`), or that object would look old and be deleted. Git
+protects itself the same way.
+
+**What to keep.** The 5 newest runs of each command, and always its last success,
+however old. Without the last success, nothing could be compared.
+
+**Try it.** In `clean`, remove `last_success or` from the `if`, run the tests, and
+explain the failure you get.
+
+---
+
 ## What the tool cannot do yet
 
 - **Undo system files, very large files or a new Python version.** It says so.
 - **Undo secrets**, because it doesn't store them.
 - **See outside your machine.** Remote APIs and databases are invisible.
 - **Notice a different command.** `pytest` and `pytest -v` have separate histories.
-- **Clean up.** `.wy` only grows. Old runs should be deleted automatically.
 - **Run without Linux.** It needs Linux or WSL.
 
 ## How much `wy run` slows a command down
@@ -488,3 +578,5 @@ Answer each one aloud, then check the lesson.
 7. How can an ordinary user build a sandbox without root? (7)
 8. An experiment fails with a different error. What should you conclude? (8)
 9. Your benchmark says 50 out of 50. Why should I not be impressed? (8)
+10. ddmin named three packages, but one was enough to fix it. Is ddmin wrong? (9)
+11. Why may an unreferenced object still be unsafe to delete? (10)

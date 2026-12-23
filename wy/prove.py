@@ -24,6 +24,7 @@ class Outcome:
     passed: bool
     exit_code: int
     error: str          # the line that best describes the failure
+    output: str = ""
 
     @property
     def signature(self):
@@ -37,6 +38,7 @@ class Cause:
     changes: list
     error: str
     target: Outcome
+    fixes: list = field(default_factory=list)  # changes that are enough to undo alone
 
 
 @dataclass
@@ -52,6 +54,26 @@ def describe_failure(output):
     lines = [re.sub(r"\x1b\[[0-9;]*m", "", line).rstrip() for line in output.splitlines()]
     errors = [m.group(1) for m in map(ERROR_LINE.match, lines) if m]
     return errors[-1] if errors else next((l for l in reversed(lines) if l.strip()), "")
+
+
+def by_evidence(changes, output):
+    """Put changes the error output mentions first, nearest to the end first.
+
+    The end of a traceback is where things went wrong. This only decides what
+    to test first, so a misleading message costs time but not correctness.
+    """
+    lines = output.splitlines()[::-1]
+
+    def distance(change):
+        names = {os.path.basename(change.name)}
+        if change.kind == "package":
+            # Installed as typing-extensions, but imported as typing_extensions.
+            names |= {re.split(r"[/.]", path.split("-packages/", 1)[1])[0]
+                      for path in change.paths if "-packages/" in path}
+        words = re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, names)) + r")(?![\w-])")
+        return next((i for i, line in enumerate(lines) if words.search(line)), len(lines))
+
+    return sorted(changes, key=distance)  # ties keep their earlier ranking
 
 
 def undo(store, change, good, bad):
@@ -145,7 +167,8 @@ class Lab:
             outcome = Outcome(False, -1, f"no result after {self.timeout:.0f} seconds")
         else:
             code = result.exit_code
-            outcome = Outcome(code == 0, code, describe_failure(result.output))
+            outcome = Outcome(code == 0, code, describe_failure(result.output),
+                              result.output)
         self.notify(f"test {self.count}: {len(kept)} of {len(self.changes)} changes kept: "
                     + ("passes" if outcome.passed else "fails"))
         self.seen[key] = outcome
@@ -179,7 +202,7 @@ def prove(lab):
             return outcome.exit_code == target.exit_code
         return outcome.signature == target.signature
 
-    causes, remaining = [], list(lab.changes)
+    causes, remaining = [], by_evidence(lab.changes, failing[0].output)
     while True:
         target = lab.run(remaining)
         if target.passed:
@@ -193,9 +216,19 @@ def prove(lab):
         # Try the top-ranked suspect alone first. Usually it is the cause.
         guess = remaining[:1]
         cause = guess if fails(guess) else ddmin(remaining, fails)
-        causes.append(Cause(cause, target.error, target))
         # Undo this cause for good. If it still fails, there is another one.
-        remaining = [c for c in remaining if c not in cause]
+        before, remaining = remaining, [c for c in remaining if c not in cause]
+        after = lab.run(remaining)
+
+        # Several changes may be needed to cause a failure while undoing one is
+        # enough to fix it: a new pydantic needs a new pydantic-core, but putting
+        # the old pydantic back is a complete repair.
+        def repairs(change):
+            result = lab.run([c for c in before if c is not change])
+            return result.passed if after.passed else same_failure(result, after)
+
+        fixes = cause if len(cause) == 1 else [c for c in cause if repairs(c)]
+        causes.append(Cause(cause, target.error, target, fixes))
 
     # A flaky command can get this far by luck, so repeat the decisive tests.
     confirmed = bool(causes) and lab.run(remaining, repeat=True).passed and all(
