@@ -1,0 +1,65 @@
+"""Find installed Python packages, and which package each file belongs to.
+
+pip leaves a <name>-<version>.dist-info folder beside every package:
+    METADATA  has the name and version
+    RECORD    lists every file that was installed
+Reading those means we never have to start the project's own Python.
+"""
+
+import csv
+import os
+import re
+
+SITE_DIR = re.compile(r"^(.*?/(?:site|dist)-packages)(?:/|$)")
+
+
+def site_dirs(paths):
+    """The site-packages folders that a set of traced paths passed through."""
+    return sorted({m.group(1) for m in map(SITE_DIR.match, paths) if m})
+
+
+def scan(dirs):
+    """Return ({package: version}, {file path: package})."""
+    versions, owners = {}, {}
+    for site in dirs:
+        try:
+            entries = sorted(os.listdir(site))
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.endswith(".dist-info"):
+                continue
+            info = os.path.join(site, entry)
+            name, version = _metadata(info)
+            if not name:
+                continue
+            versions.setdefault(name, version)
+            for path in _record(info):
+                owners[os.path.normpath(os.path.join(site, path))] = name
+    return versions, owners
+
+
+def _metadata(info):
+    name = version = None
+    try:
+        with open(os.path.join(info, "METADATA"), encoding="utf-8",
+                  errors="replace") as lines:
+            for line in lines:
+                if not line.strip():
+                    break  # headers end at the first blank line
+                if line.startswith("Name:"):
+                    # PEP 503: My_Package and my-package are the same project
+                    name = re.sub(r"[-_.]+", "-", line[5:].strip()).lower()
+                elif line.startswith("Version:"):
+                    version = line[8:].strip()
+    except OSError:
+        pass
+    return name, version
+
+
+def _record(info):
+    try:
+        with open(os.path.join(info, "RECORD"), encoding="utf-8", newline="") as f:
+            return [row[0] for row in csv.reader(f) if row]
+    except OSError:
+        return []

@@ -1,0 +1,196 @@
+"""Step 1, RECORD: run a command under strace and work out what it depended on.
+
+A program cannot read a file by itself. It must ask the kernel, using a system
+call such as openat(). strace prints every such request, so reading its log
+tells us what the command really used, with no cooperation from the command.
+"""
+
+import codecs
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass, field
+
+OPEN_CALLS = {"open", "openat", "openat2", "creat"}
+EXEC_CALLS = {"execve", "execveat"}
+FORK_CALLS = {"clone", "clone3", "fork", "vfork"}
+RENAME_CALLS = {"rename", "renameat", "renameat2"}
+# These ask "does this path exist?". We only care when the answer is no.
+PROBE_CALLS = {"stat", "lstat", "newfstatat", "statx",
+               "access", "faccessat", "faccessat2"}
+TRACED = sorted(OPEN_CALLS | EXEC_CALLS | FORK_CALLS | RENAME_CALLS
+                | PROBE_CALLS | {"chdir", "fchdir"})
+
+# Kernel-generated views, not real files. Their contents change constantly.
+IGNORED_ROOTS = ("/proc/", "/sys/", "/dev/")
+
+LINE = re.compile(r"^(\d+)\s+(.*)$")
+RESUMED = re.compile(r"^<\.\.\. \w+ resumed>(.*)$")
+CALL = re.compile(r"^(\w+)\((.*)\)\s+= (-?\d+|\?)(?:<(?:[^>\\]|\\.)*>)?\s*(E[A-Z]+)?")
+QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
+# strace -y prints AT_FDCWD</current/dir> or 5</some/dir> for directory handles.
+DIRFD = re.compile(r"(AT_FDCWD|\d+)<((?:[^>\\]|\\.)*)>")
+
+
+class TraceError(Exception):
+    pass
+
+
+@dataclass
+class Trace:
+    exit_code: int = 0
+    reads: set = field(default_factory=set)     # existed before, and was read
+    programs: set = field(default_factory=set)  # was executed
+    writes: set = field(default_factory=set)    # was created or changed
+    missing: set = field(default_factory=set)   # looked for, not there
+
+    @property
+    def modified_inputs(self):
+        """Files the command read first and then changed itself."""
+        return self.reads & self.writes
+
+
+def find_strace():
+    candidates = [os.environ.get("WY_STRACE"), shutil.which("strace"),
+                  os.path.expanduser("~/.local/wy-tools/strace")]
+    for path in candidates:
+        if path and os.access(path, os.X_OK):
+            return path
+    raise TraceError("strace was not found. Install it with: sudo apt install strace")
+
+
+def run_traced(argv):
+    """Run argv normally (same terminal, same environment) and return its Trace."""
+    strace = find_strace()
+    if shutil.which(argv[0]) is None:
+        raise TraceError(f"command not found: {argv[0]}")
+    with tempfile.TemporaryDirectory(prefix="wy-") as tmp:
+        log = os.path.join(tmp, "trace.log")
+        process = subprocess.Popen([
+            strace,
+            "-f",               # follow child processes
+            "-y",               # print the path behind every file descriptor
+            "-qq",              # no attach/exit chatter
+            "--seccomp-bpf",    # only stop the program on calls we listed
+            "-e", "signal=none",
+            "-e", "trace=" + ",".join("?" + name for name in TRACED),
+            "-o", log, "--", *argv])
+        while True:
+            try:
+                code = process.wait()
+                break
+            except KeyboardInterrupt:
+                continue  # Ctrl+C also reached the command; let it shut down
+        if not os.path.exists(log) or os.path.getsize(log) == 0:
+            raise TraceError("strace could not trace this command")
+        with open(log, encoding="utf-8", errors="surrogateescape") as lines:
+            trace = parse(lines, os.getcwd())
+    trace.exit_code = code if code >= 0 else 128 - code
+    return trace
+
+
+def unescape(text):
+    """strace writes a non-ASCII byte as \\303; turn that back into a real path."""
+    if "\\" not in text:
+        return text
+    raw = codecs.escape_decode(text.encode("utf-8", "surrogateescape"))[0]
+    return raw.decode("utf-8", "surrogateescape")
+
+
+def complete_calls(lines):
+    """Yield (pid, call, waiting_pids), rejoining calls split by a process switch.
+
+    With several processes, strace may print half of a call, then lines from
+    another process, and only then the rest:
+        7 openat(..., "a" <unfinished ...>
+        8 openat(..., "b") = 3
+        7 <... openat resumed>) = 4
+    """
+    pending = {}
+    for line in lines:
+        match = LINE.match(line.rstrip("\n"))
+        if not match:
+            continue
+        pid, text = match.groups()
+        if text.endswith("<unfinished ...>"):
+            pending[pid] = text[:-len("<unfinished ...>")].rstrip()
+            continue
+        resumed = RESUMED.match(text)
+        if resumed:
+            if pid not in pending:
+                continue
+            text = pending.pop(pid) + resumed.group(1)
+        yield pid, text, pending
+
+
+def parse(lines, start_dir):
+    trace = Trace()
+    cwd = {}
+
+    for pid, text, pending in complete_calls(lines):
+        if pid not in cwd:
+            # A child can appear before its parent's fork() call has returned.
+            parent = next((p for p, call in pending.items()
+                           if call.split("(")[0] in FORK_CALLS), None)
+            cwd[pid] = cwd.get(parent, start_dir)
+
+        match = CALL.match(text)
+        if not match:
+            continue
+        name, args, result, error = match.groups()
+        ok = result != "?" and not result.startswith("-")
+
+        dirs = [(kind, unescape(path)) for kind, path in DIRFD.findall(args)]
+        for kind, path in dirs:
+            if kind == "AT_FDCWD":
+                cwd[pid] = path
+
+        if name in FORK_CALLS:
+            if ok:
+                cwd.setdefault(result, cwd[pid])
+            continue
+        if name == "fchdir":
+            if ok and dirs:
+                cwd[pid] = dirs[0][1]
+            continue
+
+        paths = [unescape(p) for p in QUOTED.findall(args)]
+        if not paths or not paths[0]:
+            continue
+
+        def absolute(index):
+            base = dirs[min(index, len(dirs) - 1)][1] if dirs else cwd[pid]
+            return os.path.normpath(os.path.join(base, paths[index]))
+
+        path = absolute(0)
+        if name == "chdir":
+            if ok:
+                cwd[pid] = path
+            continue
+        if path.startswith(IGNORED_ROOTS):
+            continue
+
+        if not ok:
+            if error in ("ENOENT", "ENOTDIR") and path not in trace.writes:
+                trace.missing.add(path)
+        elif name in RENAME_CALLS:
+            if len(paths) > 1:
+                trace.writes.add(absolute(1))
+        elif name in EXEC_CALLS:
+            trace.programs.add(path)
+            if path not in trace.writes:
+                trace.reads.add(path)
+        elif name in OPEN_CALLS:
+            flags = args[QUOTED.search(args).end():]
+            writing = name == "creat" or "O_WRONLY" in flags or "O_RDWR" in flags
+            reading = not writing or ("O_RDWR" in flags and "O_TRUNC" not in flags)
+            # Order matters: a file the command wrote before reading is its own
+            # scratch output, not something it depended on.
+            created = "O_EXCL" in flags  # this flag fails if the file exists
+            if reading and not created and path not in trace.writes:
+                trace.reads.add(path)
+            if writing:
+                trace.writes.add(path)
+    return trace

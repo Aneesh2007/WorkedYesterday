@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+import os
+import sys
+
+# Only affects this process. Setting PYTHONPATH would leak into the traced command.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+sys.dont_write_bytecode = True
+
+from wy.cli import main  # noqa: E402
+
+sys.exit(main())

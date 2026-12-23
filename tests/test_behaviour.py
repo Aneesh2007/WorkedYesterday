@@ -1,0 +1,68 @@
+"""Config, environment, child processes, secrets and exit codes."""
+import os
+import unittest
+
+from harness import ProjectTest
+
+
+class BehaviourTest(ProjectTest):
+    def test_config_edit_read_by_a_child_process(self):
+        self.write("conf.ini", "mode=fast\n")
+        self.write("run.sh", "sh -c 'grep -q mode=fast conf.ini'\n")
+        self.passes("sh", "run.sh")
+        self.write("conf.ini", "mode=slow\n")
+        report = self.fails("sh", "run.sh")
+        self.assertTopSuspect(report, "file conf.ini: modified")
+        self.assertIn("-mode=fast", report)
+
+    def test_config_that_appears(self):
+        self.write("run.sh", "if [ -e extra.conf ]; then exit 4; fi\n")
+        self.passes("sh", "run.sh")
+        self.write("extra.conf", "x\n")
+        self.assertTopSuspect(self.fails("sh", "run.sh"), "file extra.conf: appeared")
+
+    def test_environment_change_hides_the_value(self):
+        self.write("run.sh", '[ "$API_TOKEN" = hunter2 ]\n')
+        self.passes("sh", "run.sh", API_TOKEN="hunter2", OTHER="1")
+        report = self.fails("sh", "run.sh", API_TOKEN="hunter3", OTHER="2")
+        self.assertTopSuspect(report, "env API_TOKEN: value changed")
+        self.assertIn("Probably unrelated: OTHER", report)
+        self.assertNotIn("hunter", report)
+
+    def test_secrets_are_never_written_to_the_store(self):
+        self.write(".env", "PASSWORD=topsecret\n")
+        self.passes("cat", ".env", API_TOKEN="hunter2")
+        import zlib
+        for folder, _, names in os.walk(os.path.join(self.dir, ".wy")):
+            for name in names:
+                with open(os.path.join(folder, name), "rb") as f:
+                    data = f.read()
+                if os.sep + "objects" in folder:
+                    data = zlib.decompress(data)
+                self.assertNotIn(b"topsecret", data)
+                self.assertNotIn(b"hunter2", data)
+
+    def test_no_change_is_reported_honestly(self):
+        # Fails on every second run through a counter outside wy's view: the clock.
+        self.write("run.sh", '[ "$(date +%s)" -lt "$1" ]\n')
+        import time
+        deadline = str(int(time.time()) + 2)
+        self.passes("sh", "run.sh", deadline)
+        time.sleep(2.1)
+        self.assertIn("No recorded input changed", self.fails("sh", "run.sh", deadline))
+
+    def test_output_and_exit_code_pass_through(self):
+        result = self.wy("run", "sh", "-c", "echo hello; exit 7")
+        self.assertEqual((result.stdout, result.returncode), ("hello\n", 7))
+        self.assertIn("no recorded", result.stderr)
+        self.assertEqual(self.wy("run", "no-such-command").returncode, 127)
+
+    def test_log_and_show(self):
+        self.write("a.txt", "x")
+        self.passes("cat", "a.txt")
+        self.assertIn("cat a.txt", self.wy("log").stdout)
+        self.assertIn("project   a.txt", self.wy("show").stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

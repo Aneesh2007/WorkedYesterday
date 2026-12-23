@@ -1,0 +1,184 @@
+"""The command line: wy run, wy prove, wy log, wy show."""
+
+import os
+import shlex
+import sys
+import time
+
+from . import compare, prove, sandbox, snapshot, tracer
+
+USAGE = """\
+usage:
+  wy run <command...>   run a command, remember its inputs, explain a failure
+  wy prove [--network]  rerun the last failure in a sandbox to prove its cause
+  wy log                list recorded runs
+  wy show               summarise what the latest run depended on
+"""
+
+
+def say(text=""):
+    # stderr, so that `wy run cmd > out.txt` captures only the command's output
+    print(text, file=sys.stderr)
+
+
+def when(timestamp):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(timestamp))
+
+
+def shorten(path, root):
+    return os.path.relpath(path, root) if path.startswith(root + os.sep) else path
+
+
+def run(argv):
+    store = snapshot.Store.locate(os.getcwd())
+    good = store.last_success(argv, os.getcwd())
+    started = time.monotonic()
+    trace = tracer.run_traced(argv)
+    current = snapshot.take(store, argv, trace, time.monotonic() - started, good)
+
+    if trace.exit_code == 0:
+        say(f"\n[wy] OK. Remembered {len(current['files'])} files, "
+            f"{len(current['packages'])} packages and "
+            f"{len(current['env'])} environment variables.")
+    elif good is None:
+        say(f"\n[wy] FAILED (exit code {trace.exit_code}). This command has no recorded "
+            "success yet, so there is nothing to compare with.")
+    else:
+        report(store, good, current)
+    return trace.exit_code
+
+
+def report(store, good, bad):
+    say(f"\n[wy] FAILED (exit code {bad['exit_code']}). "
+        f"Last success: {when(good['finished'])}")
+    changes = compare.compare(store, good, bad)
+    if not changes:
+        say("[wy] No recorded input changed. The cause is probably something wy cannot")
+        say("     see: a remote API, a database, the clock, or a flaky command.")
+        return
+    likely = [c for c in changes if c.score >= 50]
+    unlikely = [c for c in changes if c.score < 50]
+    say(f"[wy] {len(changes)} change(s) since then. Suspects, most likely first "
+        "(not yet proven):\n")
+    for number, change in enumerate(likely[:10], 1):
+        say(f"  {number}. {change.kind} {shorten(change.name, store.root)}: {change.what}")
+        say(f"     why: {change.why}")
+        for line in compare.text_diff(store, change):
+            say(f"       {line}")
+    if len(likely) > 10:
+        say(f"  ... and {len(likely) - 10} more")
+    if unlikely:
+        names = ", ".join(shorten(c.name, store.root) for c in unlikely[:6])
+        more = f" and {len(unlikely) - 6} more" if len(unlikely) > 6 else ""
+        say(f"\n  Probably unrelated: {names}{more}")
+    say("\n[wy] To find out for certain, run: wy prove")
+
+
+def prove_cause(network):
+    store = snapshot.Store.locate(os.getcwd())
+    bad = next(store.runs(), None)
+    if bad is None or bad["exit_code"] == 0:
+        say("[wy] The latest recorded run did not fail, so there is nothing to prove.")
+        return 2
+    good = store.last_success(bad["argv"], bad["cwd"])
+    if good is None:
+        say("[wy] This command has no recorded success to compare with.")
+        return 2
+
+    live = sys.stderr.isatty()
+
+    def notify(text):
+        if live:
+            print(f"\r\033[K[wy] {text}", end="", file=sys.stderr, flush=True)
+
+    say(f"[wy] Finding out why this fails: {shlex.join(bad['argv'])}")
+    say("[wy] Experiments run in a sandbox. Your files are not changed.")
+    started = time.monotonic()
+    lab = prove.Lab(store, good, prove.current_state(store, good, bad), network, notify)
+    verdict = prove.prove(lab)
+    if live:
+        print("\r\033[K", end="", file=sys.stderr)
+    explain(store, verdict, network)
+    say(f"\n[wy] {verdict.experiments} test runs in {time.monotonic() - started:.1f}s, "
+        f"{len(lab.changes)} change(s) tested.")
+    return 0 if verdict.status == "proven" else 1
+
+
+def explain(store, verdict, network):
+    offline = "" if network else " or needs the network (try: wy prove --network)"
+    if verdict.status == "passes":
+        say("\n[wy] NOT PROVEN. With nothing undone, the command passes in the sandbox.")
+        say(f"     The problem is already fixed, comes and goes,{offline or ' or depends on'}")
+        say("     something outside your files.")
+    elif verdict.status == "flaky":
+        say("\n[wy] FLAKY. Identical runs sometimes pass and sometimes fail, so no")
+        say("     change can be blamed reliably.")
+    elif verdict.status == "unrestorable":
+        say("\n[wy] NOT PROVEN. It still fails after undoing everything wy can undo:")
+        say(f"       {verdict.outcome.error}")
+        say(f"     The cause is something wy did not undo{offline}.")
+        for change, reason in verdict.skipped:
+            say(f"     - could not undo {change.kind} "
+                f"{shorten(change.name, store.root)} ({change.what}): {reason}")
+    for number, cause in enumerate(verdict.causes, 1):
+        many = f" {number} of {len(verdict.causes)}" if len(verdict.causes) > 1 else ""
+        together = " (these cause it together)" if len(cause.changes) > 1 else ""
+        say(f"\n[wy] PROVEN CAUSE{many}{together}")
+        for change in cause.changes:
+            say(f"       {change.kind} {shorten(change.name, store.root)}: {change.what}")
+            for line in compare.text_diff(store, change):
+                say(f"         {line}")
+        say(f"     leads to: {cause.error or 'a failure with no message'}")
+    if verdict.causes:
+        what = "this" if sum(len(c.changes) for c in verdict.causes) == 1 else "these"
+        say(f"\n     Proof: undoing only {what} makes the command pass.")
+
+
+def log():
+    store = snapshot.Store.locate(os.getcwd())
+    for entry in store.runs():
+        result = "ok    " if entry["exit_code"] == 0 else "FAILED"
+        print(f"{when(entry['finished'])}  {result}  {entry['duration']:6.2f}s  "
+              f"{shlex.join(entry['argv'])}")
+    return 0
+
+
+def show():
+    store = snapshot.Store.locate(os.getcwd())
+    latest = next(store.runs(), None)
+    if latest is None:
+        print("No runs recorded here yet.")
+        return 1
+    files = latest["files"]
+    project = [p for p, f in files.items() if f.get("project")]
+    programs = [p for p, f in files.items() if f.get("program")]
+    used = {f["package"] for f in files.values() if "package" in f}
+    print(f"command   {shlex.join(latest['argv'])}  (exit code {latest['exit_code']})")
+    print(f"files     {len(files)} read, {len(latest['missing'])} looked for but missing")
+    print("programs  " + ", ".join(sorted(programs)))
+    print("project   " + ", ".join(sorted(shorten(p, store.root) for p in project)))
+    print("packages  " + ", ".join(
+        f"{name} {version}{'' if name in used else ' (not used)'}"
+        for name, version in sorted(latest["packages"].items())))
+    return 0
+
+
+def main(args=None):
+    args = sys.argv[1:] if args is None else args
+    try:
+        if args[:1] == ["run"] and len(args) > 1:
+            return run(args[2:] if args[1] == "--" and len(args) > 2 else args[1:])
+        if args in (["prove"], ["prove", "--network"]):
+            return prove_cause(network=len(args) == 2)
+        if args == ["log"]:
+            return log()
+        if args == ["show"]:
+            return show()
+    except tracer.TraceError as error:
+        say(f"[wy] {error}")
+        return 127
+    except (prove.ProveError, sandbox.SandboxError) as error:
+        say(f"\n[wy] {error}")
+        return 2
+    say(USAGE)
+    return 2

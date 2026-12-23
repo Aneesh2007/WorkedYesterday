@@ -1,0 +1,319 @@
+"""Step 2, SNAPSHOT: save the inputs of a run, addressed by content hash like Git.
+
+.wy/
+  key              random secret used to fingerprint environment variables
+  objects/ab/cd..  file contents, named by the SHA-256 of those contents
+  runs/<id>.json   one run: its result, and the hash of every input
+  index.json       hashes of files that have not changed since we last looked
+"""
+
+import fnmatch
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import stat
+import time
+import zlib
+
+from . import packages
+
+MAX_STORED_SIZE = 5 * 1024 * 1024
+MAX_PACKAGE_FILE = 64 * 1024 * 1024  # compiled libraries can be large
+
+# Hashed, but not copied: only the operating system's package manager edits these.
+SYSTEM_ROOTS = ("/usr/", "/lib", "/bin/", "/sbin/", "/opt/", "/snap/", "/nix/")
+
+# These change on their own in every terminal, so they are never the cause.
+NOISY_ENV = {"_", "SHLVL", "PWD", "OLDPWD", "COLUMNS", "LINES", "TERM",
+             "WINDOWID", "WT_SESSION", "WT_PROFILE_ID", "WSL_INTEROP",
+             "PS1", "PROMPT", "VIRTUAL_ENV_PROMPT"}
+
+# Fingerprinted, but their contents are never copied into the store.
+SECRET_FILES = [".env*", "*.env", "*.pem", "*.key", "id_*", "*credential*",
+                "*secret*", ".netrc", ".pypirc", ".npmrc"]
+
+# The values of these variables are fingerprinted but never stored.
+SECRET_ENV_NAME = re.compile(
+    r"TOKEN|SECRET|PASS|KEY|CRED|AUTH|COOKIE|SESSION|DSN|PRIVATE", re.I)
+PASSWORD_IN_URL = re.compile(r"://[^/\s]*@")
+
+
+def is_secret_env(name, value):
+    return bool(SECRET_ENV_NAME.search(name) or PASSWORD_IN_URL.search(value))
+
+
+def is_secret_file(path):
+    name = os.path.basename(path).lower()
+    return any(fnmatch.fnmatch(name, pattern) for pattern in SECRET_FILES)
+
+
+def source_of(path):
+    """Map app/__pycache__/util.cpython-313.pyc back to app/util.py.
+
+    On a cached import Python opens only the .pyc, and just checks the date on
+    the .py. Without this mapping we would miss the file a person edits.
+    """
+    folder, name = os.path.split(path)
+    if name.endswith(".pyc") and os.path.basename(folder) == "__pycache__":
+        source = os.path.join(os.path.dirname(folder), name.split(".")[0] + ".py")
+        return source if os.path.exists(source) else None
+    return path
+
+
+def read_file(path):
+    """Return (bytes, stat) for a regular file, or None."""
+    try:
+        info = os.stat(path)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        with open(path, "rb") as f:
+            return f.read(), info
+    except OSError:
+        return None
+
+
+def hash_file(path):
+    digest = hashlib.sha256()
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
+        with open(path, "rb") as f:
+            while chunk := f.read(1 << 20):  # never load a huge file whole
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+class Store:
+    def __init__(self, root):
+        self.root = root
+        self.dir = os.path.join(root, ".wy")
+        self._index = None
+
+    @classmethod
+    def locate(cls, start):
+        """Use the nearest .wy folder above us, as Git does with .git."""
+        folder = start
+        while True:
+            if os.path.isdir(os.path.join(folder, ".wy")):
+                return cls(folder)
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                return cls(start)
+            folder = parent
+
+    def prepare(self):
+        os.makedirs(os.path.join(self.dir, "objects"), mode=0o700, exist_ok=True)
+        os.makedirs(os.path.join(self.dir, "runs"), exist_ok=True)
+        os.chmod(self.dir, 0o700)
+        ignore = os.path.join(self.dir, ".gitignore")
+        if not os.path.exists(ignore):
+            with open(ignore, "w") as f:
+                f.write("*\n")
+
+    def key(self):
+        path = os.path.join(self.dir, "key")
+        if not os.path.exists(path):
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(secrets.token_bytes(32))
+        with open(path, "rb") as f:
+            return f.read()
+
+    def fingerprint(self, value):
+        """A keyed hash. Plain SHA-256 of a short password can be guessed
+        offline; without the key, guesses cannot even be checked."""
+        return hmac.new(self.key(), os.fsencode(value), hashlib.sha256).hexdigest()
+
+    def object_path(self, digest):
+        return os.path.join(self.dir, "objects", digest[:2], digest[2:])
+
+    def put(self, data, digest):
+        path = self.object_path(digest)
+        if not os.path.exists(path):  # same content is only ever stored once
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".tmp", "wb") as f:
+                f.write(zlib.compress(data, 1))
+            os.replace(path + ".tmp", path)  # atomic: never half an object
+
+    def get(self, digest):
+        try:
+            with open(self.object_path(digest), "rb") as f:
+                return zlib.decompress(f.read())
+        except OSError:
+            return None
+
+    def has(self, digest):
+        return digest is not None and os.path.exists(self.object_path(digest))
+
+    def add(self, path, keep_up_to=0):
+        """Hash a file, storing its contents if it is at most keep_up_to bytes.
+
+        Returns (hash, stat) or None. Like Git's index, this skips reading a
+        file whose size, timestamps and inode are the same as last time.
+        """
+        try:
+            info = os.stat(path)
+        except OSError:
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        keep = info.st_size <= keep_up_to
+        state = [info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino]
+        cached = self.index.get(path)
+        if cached and cached[:4] == state and (not keep or self.has(cached[4])):
+            return cached[4], info
+        if keep:
+            found = read_file(path)
+            if found is None:
+                return None
+            digest = hashlib.sha256(found[0]).hexdigest()
+            self.put(found[0], digest)
+        else:
+            digest = hash_file(path)
+            if digest is None:
+                return None
+        # A file edited twice within one clock tick could look unchanged, so
+        # only trust the timestamps of files that have been left alone a while.
+        if info.st_ctime < time.time() - 2:
+            self.index[path] = state + [digest]
+        return digest, info
+
+    @property
+    def index(self):
+        if self._index is None:
+            try:
+                with open(os.path.join(self.dir, "index.json")) as f:
+                    self._index = json.load(f)
+            except (OSError, ValueError):
+                self._index = {}
+        return self._index
+
+    def save_index(self):
+        path = os.path.join(self.dir, "index.json")
+        with open(path + ".tmp", "w") as f:
+            json.dump(self.index, f)
+        os.replace(path + ".tmp", path)
+
+    def put_tree(self, paths):
+        """Store a list of files as one object, like a Git tree."""
+        tree = {}
+        for path in sorted(paths):
+            added = self.add(path, MAX_PACKAGE_FILE)
+            if added:
+                tree[path] = [added[0], bool(added[1].st_mode & 0o100)]
+        data = json.dumps(tree, sort_keys=True).encode()
+        digest = hashlib.sha256(data).hexdigest()
+        self.put(data, digest)
+        return digest
+
+    def get_tree(self, digest):
+        data = self.get(digest) if digest else None
+        return json.loads(data) if data else None
+
+    def save_run(self, run):
+        path = os.path.join(self.dir, "runs", run["id"] + ".json")
+        with open(path + ".tmp", "w") as f:
+            json.dump(run, f, indent=1, sort_keys=True)
+        os.replace(path + ".tmp", path)
+
+    def runs(self):
+        """Every saved run, newest first."""
+        folder = os.path.join(self.dir, "runs")
+        names = sorted(os.listdir(folder), reverse=True) if os.path.isdir(folder) else []
+        for name in names:
+            if name.endswith(".json"):
+                with open(os.path.join(folder, name)) as f:
+                    yield json.load(f)
+
+    def last_success(self, argv, cwd):
+        return next((r for r in self.runs() if r["exit_code"] == 0
+                     and r["argv"] == argv and r["cwd"] == cwd), None)
+
+
+def take(store, argv, trace, duration, previous=None):
+    """Turn a Trace into a saved run."""
+    store.prepare()
+    finished = time.time()
+    run = {
+        "id": time.strftime("%Y%m%d-%H%M%S", time.localtime(finished))
+              + f"-{time.time_ns() % 10**9:09d}",
+        "argv": argv,
+        "cwd": os.getcwd(),
+        "exit_code": trace.exit_code,
+        "finished": finished,
+        "duration": duration,
+        "env": save_env(store),
+        **describe(store, trace, previous),
+    }
+    store.save_index()
+    store.save_run(run)
+    return run
+
+
+def save_env(store):
+    saved = {}
+    for name, value in os.environ.items():
+        if name in NOISY_ENV:
+            continue
+        saved[name] = store.fingerprint(value)
+        if not is_secret_env(name, value):
+            # Filed under its fingerprint, so a run can find the value again.
+            store.put(os.fsencode(value), saved[name])
+    return saved
+
+
+def describe(store, trace, previous=None):
+    """The state on disk, right now, of everything a trace touched."""
+    dirs = set(packages.site_dirs(trace.reads | trace.missing))
+    dirs.update(previous["site_dirs"] if previous else [])
+    versions, owners = packages.scan(sorted(dirs))
+
+    files = {}
+    for traced_path in trace.reads:
+        path = source_of(traced_path)
+        if path is None or path in files:
+            continue
+        in_project = path.startswith(store.root + os.sep)
+        project_file = in_project and not packages.SITE_DIR.match(path)
+        copy = (path not in owners and not is_secret_file(path)
+                and (project_file or not path.startswith(SYSTEM_ROOTS)))
+        added = store.add(path, MAX_STORED_SIZE if copy else 0)
+        if added is None:
+            continue  # a folder, a socket, or already deleted
+        digest, info = added
+        entry = {"hash": digest, "ctime": info.st_ctime,
+                 "executable": bool(info.st_mode & 0o100)}
+        if path in owners:
+            entry["package"] = owners[path]
+        if path in trace.programs:
+            entry["program"] = True
+        # Test the mapped path: Python rewriting a stale .pyc does not mean the
+        # command edited the .py source.
+        if path in trace.modified_inputs:
+            entry["self_modified"] = True
+        if project_file:
+            entry["project"] = True
+        files[path] = entry
+
+    # Save every file of each package in use, not only the ones that were
+    # opened: undoing an upgrade means putting the whole old package back.
+    in_use = {f["package"] for f in files.values() if "package" in f}
+    in_use.update(previous.get("trees", {}) if previous else [])
+    contents = {}
+    for path, name in owners.items():
+        if name in in_use and not path.endswith(".pyc"):
+            contents.setdefault(name, []).append(path)
+
+    return {
+        "files": files,
+        # Leave out paths the command went on to create for itself.
+        "missing": sorted(p for p in trace.missing if not os.path.lexists(p)),
+        "packages": versions,
+        "trees": {name: store.put_tree(paths) for name, paths in contents.items()},
+        "site_dirs": sorted(dirs),
+    }

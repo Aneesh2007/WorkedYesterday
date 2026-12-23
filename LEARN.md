@@ -1,0 +1,490 @@
+# Learn WorkedYesterday by reading what we built
+
+Work through the lessons in order, with the named file open beside you. Each one
+ends with something to try. Lessons 1 to 5 find what changed. Lessons 6 to 8
+prove which change is to blame.
+
+Before you start, run the demo from this folder in PowerShell:
+
+```powershell
+wsl bash demo/demo.sh
+```
+
+## The idea in one minute
+
+A program's result depends on its **inputs**. If the same command passed
+yesterday and fails today, then an input changed, or the command is flaky.
+
+Git tracks only the inputs you commit. Your command also uses installed
+packages, environment variables, untracked config files and Python itself. That
+is why `git diff` can be empty while the program is broken.
+
+So the tool does four things:
+
+| Step | Question it answers | File | Built? |
+|---|---|---|---|
+| Record | What did the command use? | `wy/tracer.py` | yes |
+| Snapshot | What did those things contain? | `wy/snapshot.py`, `wy/packages.py` | yes |
+| Compare | What is different now? | `wy/compare.py` | yes, with simple ranking |
+| Prove | Which difference causes the failure? | `wy/ddmin.py`, `wy/sandbox.py`, `wy/prove.py` | yes |
+
+---
+
+## Lesson 1: System calls, or how to watch a program
+
+**File: `wy/tracer.py`, function `run_traced`**
+
+A normal program cannot touch the disk directly. The operating system's core,
+the **kernel**, controls the hardware. A program asks it for things by making a
+**system call**. Python's `open("config.json")` ends up as this request:
+
+```
+openat(AT_FDCWD</home/you/shop>, "config.json", O_RDONLY) = 3</home/you/shop/config.json>
+```
+
+Reading it piece by piece:
+
+- `openat` is the name of the system call.
+- `AT_FDCWD</home/you/shop>` means "relative to the current folder".
+- `O_RDONLY` means "I only want to read".
+- `= 3` is the answer: a **file descriptor**, a small number the program uses
+  to refer to the open file from now on.
+
+A failed request looks like `= -1 ENOENT`, which means "no such file".
+
+`strace` prints every one of these. It uses a kernel feature called **ptrace**,
+which is also what debuggers use. The kernel pauses the program at each system
+call and lets strace look. This works for any language, because every program
+has to go through the kernel.
+
+**The cost.** Pausing takes time. We pass strace a short list of calls and
+`--seccomp-bpf`, which makes the kernel pause only for the calls on that list.
+
+**Try it.** In a WSL terminal:
+
+```bash
+~/.local/wy-tools/strace -f -y -e trace=openat,execve cat /etc/hostname
+```
+
+Find the line where `cat` opens your file. The lines before it load the C library.
+
+---
+
+## Lesson 2: Turning a log into a list of inputs
+
+**File: `wy/tracer.py`, functions `complete_calls` and `parse`**
+
+The log is easy to read by eye. Four things make it harder for a program.
+
+**1. Processes interrupt each other.** With two processes running, strace may
+print half a call, then something else, then the rest:
+
+```
+7 openat(..., "slow" <unfinished ...>
+8 openat(..., "fast") = 3
+7 <... openat resumed>) = 4
+```
+
+`complete_calls` keeps the first half in a dictionary keyed by process ID, and
+joins the halves when the second one arrives.
+
+**2. Relative paths need a current folder.** `"config.json"` means nothing until
+you know where the process was. Each process has its own current folder, and a
+child process starts with its parent's. The `cwd` dictionary tracks this.
+
+**3. Order matters.** If a command writes `out.txt` and then reads it, that file
+is its own scratch work, not an input. If it reads first, the file is an input.
+The parser handles calls in order, so it can tell which came first.
+
+**4. Missing files are inputs too.** Suppose a program looks for `extra.conf`,
+finds nothing and uses its defaults. If someone creates `extra.conf`, behaviour
+changes, although no file that the good run read has changed. So we also save
+the paths that were looked for and not found.
+
+**Try it.** Open `tests/test_parser.py`. Each test is a tiny fake log with the
+expected answer. Add one where a process reads `a`, writes `b`, then reads `b`.
+Predict `reads` and `writes` before you run it.
+
+---
+
+## Lesson 3: Content hashing, the idea inside Git
+
+**File: `wy/snapshot.py`, class `Store`**
+
+To notice a change, we need yesterday's version of every input. Copying
+everything on each run would waste space, so we use **content addressing**.
+
+A **hash function** such as SHA-256 turns any data into a 64-character
+fingerprint. The same data always gives the same fingerprint. Change one byte
+and you get a completely different one. We use the fingerprint as the file name:
+
+```
+.wy/objects/3f/a91c...      the contents, compressed
+.wy/runs/2026...json        "config.json had hash 3fa91c..."
+```
+
+This gives us two things:
+
+- **No duplicates.** An unchanged file has the same hash, so it's stored once,
+  however many times you run the command.
+- **Fast comparison.** Two files are the same if their hashes match.
+
+We save contents for your own files and for every package the command loads,
+because the prove step must be able to put them back. A package is saved as a
+**tree**: one object that lists its files and their hashes, as Git does for a
+folder. For system files we save just the hash.
+
+**Skipping work.** Hashing a big package on every run would be slow. Like Git's
+index, `Store.add` remembers each file's size and timestamps, and reads the file
+again only if they changed.
+
+**Atomic writes.** `put` writes to `name.tmp` and then renames it. A rename
+either happens completely or not at all, so a crash can't leave half an object
+that looks valid.
+
+### Keeping secrets safe
+
+Proving a cause means putting old values back, so `wy` stores ordinary
+environment variables. Some hold passwords, though. If a name contains something
+like `TOKEN`, `KEY` or `PASS`, or the value has a password in a URL, we store only
+a fingerprint. This is a guess based on names, so a secret in a variable called
+`FOO` would be saved. Treat `.wy` as private.
+
+Is a plain hash a good enough fingerprint? No. Someone who steals the hash of a short password
+can hash millions of guesses until one matches.
+
+We use an **HMAC**, which is a hash that also mixes in a random secret key.
+Without the key file, nobody can test a guess. Somebody who steals the whole
+`.wy` folder gets the key too, so this protects a leaked run file, not a stolen
+folder. Files that look secret, such as `.env`, are hashed but never copied.
+That hash isn't keyed, which is worth improving.
+
+**Try it.** Run the same passing command twice, and count the files in
+`.wy/objects` after each run. Why does the number stay the same?
+
+---
+
+## Lesson 4: How Python finds packages, and a trap
+
+**File: `wy/packages.py`, and `source_of` in `wy/snapshot.py`**
+
+`pip install` unzips files into a `site-packages` folder. Beside each package it
+leaves a `.dist-info` folder:
+
+- `METADATA` holds the name and version.
+- `RECORD` lists every file that was installed.
+
+`RECORD` lets us go from a file to its package. That is how 300 changed files
+become one line: `pydantic 2.9.1 -> 2.10.0`. It also tells us which packages the
+command really loaded. A package that changed but was never opened is probably
+not the cause.
+
+### The trap: compiled files
+
+Python saves a compiled copy of each module it imports in `__pycache__/*.pyc`.
+On the next run it opens **only the `.pyc`**, and merely checks the date on the
+`.py`. A simple tracer would record a file nobody edits and miss the one you do
+edit. `source_of` maps the compiled file back to its source.
+
+### The bug our tests caught
+
+The first version still got this wrong. When you edit `helper.py`, Python
+rewrites the old `.pyc`. We had a rule that said "if the command rewrites a file
+itself, it is probably not the cause". The rule fired for the `.pyc`, but we
+applied it to `helper.py`, so the real cause was listed as "probably unrelated".
+
+The fix was one word: check `path` (the source) instead of `traced_path` (the
+compiled file). The lesson is that when you translate one name into another, you
+should ask which facts still belong to the original.
+`test_edited_module_that_was_loaded_from_cache` now protects this.
+
+**Try it.** Change `path` back to `traced_path` in `take`, then run
+`wsl bash tests/run.sh` and watch that test fail. Undo it afterwards.
+
+---
+
+## Lesson 5: Comparing without fooling yourself
+
+**File: `wy/compare.py`**
+
+The obvious approach is to compare the good trace with the bad trace. That is
+wrong. If the program crashes on line 2, it never opens the files used on line
+50. They'd look like changes, but they are a **result** of the crash.
+
+So we take each input of the good run and check it against **the disk now**:
+
+- The hash differs: it was modified.
+- The file is gone: it was deleted.
+- It was missing and now exists: it appeared.
+
+The bad run may also open files that the good run never did. Python, for
+example, may open source files to print an error message. We report such a file
+only if it changed after the last success, which we learn from its **ctime**.
+The kernel updates ctime on every change. Programs can set the better-known
+modification time (mtime) to anything, so ctime is more trustworthy.
+
+### Ranking is a guess
+
+Each change gets a score. A package the command loads scores 100. A variable
+that no project file mentions scores 20. These are sensible guesses, not proof,
+which is why the output says "not yet proven". In our benchmark the top guess was
+right in only 3 of 50 projects. Lessons 6 to 8 fix that.
+
+strace can't see which environment variables a program reads, because they are
+already in its memory and no system call is needed. Instead, we search your
+project files for the variable's name. That misses variables read only by a
+library.
+
+**Try it.** In `_file_change`, a changed file outside the project scores 50. Think
+of a real failure where that is too low, and one where it is too high.
+
+---
+
+## Lesson 6: Delta debugging (ddmin)
+
+**File: `wy/ddmin.py`. It is under 60 lines, so read all of it.**
+
+### The problem
+
+Some changes happened and the command fails. Find the smallest set of changes
+that still makes it fail.
+
+We need only one tool, a question we can ask as often as we like:
+
+> `fails(kept)`: if I keep only these changes and undo the rest, does it fail?
+
+Each question means running the command, so we want to ask few of them. Undoing
+one change at a time costs one run per change. We can do better.
+
+### One guilty change: halving
+
+Run this and follow along:
+
+```powershell
+wsl python3 demo/ddmin_steps.py C
+```
+
+```
+test  1   A B C D . . . .   FAILS  <- keep only these
+test  2   A B . . . . . .   passes
+test  3   . . C D . . . .   FAILS  <- keep only these
+test  4   . . C . . . . .   FAILS  <- keep only these
+```
+
+A dot is an undone change. Test 1 keeps the first half and still fails, so E to H
+are innocent. Every failure lets us throw away half of what is left. That is why
+214 changes need at most 16 tests: halving 214 reaches 1 in about 8 steps, with
+up to 2 tests per step.
+
+### Two guilty changes together: where halving breaks
+
+Now suppose the command fails only when B **and** G are both present:
+
+```powershell
+wsl python3 demo/ddmin_steps.py BG
+```
+
+```
+test  1   A B C D . . . .   passes
+test  2   . . . . E F G H   passes
+```
+
+Both halves pass! Plain halving is stuck, because each half holds only one of
+the two. ddmin has two more moves:
+
+```
+test  3   A B . . . . . .   passes      cut finer: 4 parts, try each alone
+test  4   . . C D . . . .   passes
+test  5   . . . . E F . .   passes
+test  6   . . . . . . G H   passes
+test  7   . . C D E F G H   passes      try removing one part at a time
+test  8   A B . . E F G H   FAILS       C and D were not needed, drop them
+```
+
+Test 8 is the key idea. Keeping **one** part cannot work when the guilty changes
+sit in different parts. Removing one innocent part always can.
+
+### The whole algorithm
+
+Split the list into `n` parts, starting with `n = 2`. Then repeat:
+
+1. **Keep one part.** If a part fails alone, continue with only that part, and
+   set `n` back to 2.
+2. **Drop one part.** If it still fails without some part, throw that part away.
+3. **Cut finer.** If neither worked, double `n`. When every part is already a
+   single change, stop.
+
+Match each step to its numbered comment in `ddmin()`.
+
+### What the answer guarantees
+
+The result is **1-minimal**: undo any single change in it and this failure goes
+away. That is not always the smallest possible set. If A alone causes the
+failure, and so do B and G together, ddmin may answer either one. Finding the
+true smallest would mean trying every combination, which is 2^n runs.
+
+**Cost.** One guilty change needs about 2 × log2(n) tests. In the worst case
+ddmin needs a number of tests that grows with n², but real cases rarely do.
+
+### How `wy` makes it cheaper
+
+- **Remember answers.** Look at tests 17, 21 and 27 in the full trace: the same
+  question three times. `Lab.run` saves each answer, so 28 tests become 16 runs.
+- **Try the best guess first.** One run checks the top-ranked suspect alone.
+
+**Try it.** Close the file and write `ddmin` yourself from the three steps. Then
+swap yours into `wy/ddmin.py` and run `wsl bash tests/run.sh`. Before you run
+`wsl python3 demo/ddmin_steps.py AB`, predict whether it needs more or fewer
+tests than `BG`, and why.
+
+---
+
+## Lesson 7: A sandbox without a virtual machine
+
+**File: `wy/sandbox.py`**
+
+To test "undo only these changes", we must really change files and rerun your
+command. We must also never touch your real files, even if the command deletes
+things.
+
+Copying the project elsewhere sounds easy, but paths would change. Virtual
+environments have their full path written inside their scripts, so they break.
+
+**Namespaces.** Linux can give a process its own private view of part of the
+system. A **mount namespace** is a private view of which folders appear where.
+Containers such as Docker are built from these. `unshare --mount` starts one.
+
+Normally only root may do this. A **user namespace** lets an ordinary user look
+like root inside the private view, with no extra power outside it. After setting
+up, we switch back to your own user, so your command doesn't think it is root.
+
+**Overlay file system.** An overlay stacks two layers:
+
+```
+your command sees    conf (old)   app.py   run.sh
+                        |            |        |
+top layer (memory)   conf (old)      |        |     every write goes here
+real disk            conf (new)   app.py   run.sh   only ever read
+```
+
+A deletion is stored as a "whiteout" marker in the top layer. When the command
+ends, the memory is freed and the experiment never happened.
+
+Everything else is made read-only, and the network is switched off so a rerun
+can't send a second payment or change a shared database. Use
+`wy prove --network` if the command needs it.
+
+**Not a security wall.** The sandbox stops accidents. It isn't built to hold a
+malicious program: a command can still read your files, and it can talk to local
+services through socket files, such as Docker or a local database.
+
+### Bugs that only real runs revealed
+
+- WSL mounts `/tmp/.X11-unix` inside `/tmp`, and the kernel refuses to overlay a
+  folder that contains another mount. We overlay each subfolder instead.
+- `/tmp` is shared. Another program deleted a folder between our listing it and
+  mounting it. Checking first and acting later is called a **race condition**.
+  The benchmark hit it in 8 of 50 projects; the small tests never did.
+- After undoing an added package, an empty `__pycache__` folder remained, and
+  Python happily imported the empty package.
+
+**Try it.** Run `test_destructive_command_cannot_touch_real_files` in
+`tests/test_prove_limits.py`. Its script runs `rm -rf precious`. Explain why the
+real folder survives.
+
+---
+
+## Lesson 8: Being sure
+
+**File: `wy/prove.py`, function `prove`**
+
+ddmin trusts every answer it gets. A wrong answer gives a confident, wrong
+result, so most of `prove` is about checking the experiment.
+
+**1. Controls.** Before searching, undoing nothing must fail and undoing
+everything must pass, twice each. Scientists call these controls. If the first
+passes, the problem is fixed, flaky or needs the network. If the second fails,
+the cause is something we did not undo, and we say so.
+
+**2. The same failure, not just any failure.** Say `front 2.0` needs `core 2.0`.
+Undo only `core` and the program breaks with a *new* error, "mismatch". If we
+counted that as a failure, we would blame the wrong change. So each failure gets
+a **signature**: its exit code plus its error line with the numbers removed. A
+different signature doesn't count.
+
+**3. More than one cause.** After finding a cause, we undo it and look again. If
+the command still fails, there is another cause, so we repeat.
+
+**4. Confirmation.** A flaky command can pass the checks by luck, so the deciding
+tests run once more at the end. This makes a wrong answer less likely, not
+impossible.
+
+### What we can't undo
+
+`wy` never stores secrets, so it can't put an old one back. If the command passes
+while the changed secret stays in place, the secret is innocent. If it doesn't,
+`wy` names the secret as the remaining suspect. Elimination still tells us
+something.
+
+### Does it work? The benchmark
+
+`bench/bench.py` breaks 50 small projects on purpose. Each has a known cause
+hidden among 3 to 40 harmless changes:
+
+| Cause | Projects | Top guess right | Proven exactly | Test runs (median) |
+|---|---|---|---|---|
+| Package upgrade | 10 | 1 | 10 | 13.5 |
+| Config edit | 10 | 0 | 10 | 13 |
+| Environment variable | 8 | 0 | 8 | 16 |
+| New file hides a module | 6 | 0 | 6 | 14.5 |
+| Two packages out of step | 6 | 2 | 6 | 25.5 |
+| Config and variable together | 5 | 0 | 5 | 33 |
+| Two separate causes | 5 | 0 | 5 | 23 |
+| **All** | **50** | **3** | **50** | **16** |
+
+Median time to a proof was 2.2 seconds.
+
+**Read this table with suspicion.** I wrote both the tool and the test, the
+programs are tiny, and nothing in them is flaky. It shows the search works. It
+doesn't show the tool handles your real projects. The ranking looks especially
+bad because every harmless change is something the program really uses.
+
+**Try it.** Add a new kind of breakage to `KINDS` and `build` in the benchmark,
+and try to make `wy` miss it.
+
+---
+
+## What the tool cannot do yet
+
+- **Undo system files, very large files or a new Python version.** It says so.
+- **Undo secrets**, because it doesn't store them.
+- **See outside your machine.** Remote APIs and databases are invisible.
+- **Notice a different command.** `pytest` and `pytest -v` have separate histories.
+- **Clean up.** `.wy` only grows. Old runs should be deleted automatically.
+- **Run without Linux.** It needs Linux or WSL.
+
+## How much `wy run` slows a command down
+
+Median of 11 runs in milliseconds, with `wy` on the Linux disk. The first run is
+slower because it also saves the packages.
+
+| Command | Normal | First time | Later | Added later |
+|---|---|---|---|---|
+| Python importing many modules | 132 | 614 | 496 | 368 |
+| Starting 200 small processes | 135 | 631 | 635 | 503 |
+| Pure computation | 510 | 899 | 847 | 337 |
+| `pip list` (loads a large package) | 247 | 1113 | 968 | 723 |
+
+## Questions an interviewer may ask
+
+Answer each one aloud, then check the lesson.
+
+1. Why trace system calls instead of asking pip what is installed? (1, 4)
+2. Why is a file that doesn't exist an input? (2)
+3. Why not compare the two traces directly? (5)
+4. Why HMAC and not plain SHA-256 for environment variables? (3)
+5. When does halving fail, and which ddmin step rescues it? (6)
+6. What does 1-minimal mean, and why not find the true minimum? (6)
+7. How can an ordinary user build a sandbox without root? (7)
+8. An experiment fails with a different error. What should you conclude? (8)
+9. Your benchmark says 50 out of 50. Why should I not be impressed? (8)

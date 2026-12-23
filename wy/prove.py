@@ -1,0 +1,217 @@
+"""Step 4, PROVE: find the cause by experiment.
+
+Each experiment keeps some of the changes, undoes the others in a sandbox, and
+reruns the command. ddmin decides which experiments to do.
+"""
+
+import os
+import re
+from dataclasses import dataclass, field
+
+from . import compare, sandbox, snapshot
+from .ddmin import ddmin
+
+ERROR_LINE = re.compile(
+    r"^(?:E\s+)?((?:\w+\.)*\w*(?:Error|Exception|Exit|Interrupt)\b.*)$")
+
+
+class ProveError(Exception):
+    pass
+
+
+@dataclass
+class Outcome:
+    passed: bool
+    exit_code: int
+    error: str          # the line that best describes the failure
+
+    @property
+    def signature(self):
+        """Identifies the failure. Numbers and addresses vary, so drop them."""
+        text = re.sub(r"0x[0-9a-fA-F]+", "#", self.error)
+        return self.exit_code, re.sub(r"\d+", "#", text)
+
+
+@dataclass
+class Cause:
+    changes: list
+    error: str
+    target: Outcome
+
+
+@dataclass
+class Verdict:
+    status: str     # proven, passes, flaky, unrestorable
+    causes: list = field(default_factory=list)
+    skipped: list = field(default_factory=list)   # (change, reason it can't be undone)
+    outcome: Outcome = None
+    experiments: int = 0
+
+
+def describe_failure(output):
+    lines = [re.sub(r"\x1b\[[0-9;]*m", "", line).rstrip() for line in output.splitlines()]
+    errors = [m.group(1) for m in map(ERROR_LINE.match, lines) if m]
+    return errors[-1] if errors else next((l for l in reversed(lines) if l.strip()), "")
+
+
+def undo(store, change, good, bad):
+    """How to undo a change: (file edits, environment edits), or a reason why not."""
+    if change.kind == "env":
+        old = good["env"].get(change.name)
+        if old is None:
+            return {}, {change.name: None}
+        value = store.get(old)
+        if value is None:
+            return "its value looks secret, so wy never saved it"
+        return {}, {change.name: os.fsdecode(value)}
+
+    if change.kind == "package":
+        old = store.get_tree(good["trees"].get(change.name)) if "trees" in good else None
+        new = store.get_tree(bad["trees"].get(change.name)) or {}
+        if change.name not in good["packages"]:
+            old = {}
+        if old is None:
+            return "the good run did not load it, so its old files were not saved"
+        edits = {path: None for path in new if path not in old}
+        for path, (digest, executable) in old.items():
+            if new.get(path) != [digest, executable]:
+                if not store.has(digest):
+                    return "its old files were not saved"
+                edits[path] = [store.object_path(digest), executable]
+        return edits, {}
+
+    if change.old_hash is None:
+        return {change.name: None}, {}
+    if not store.has(change.old_hash):
+        if snapshot.is_secret_file(change.name):
+            return "it looks secret, so wy never copied it"
+        return "its old contents were not saved (a system file, or too large)"
+    executable = good["files"][change.name].get("executable", False)
+    return {change.name: [store.object_path(change.old_hash), executable]}, {}
+
+
+def failing_env(store, bad):
+    """The environment of the failed run, even if this shell's is different."""
+    env = {k: v for k, v in os.environ.items() if k in snapshot.NOISY_ENV}
+    for name, wanted in bad["env"].items():
+        current = os.environ.get(name)
+        if current is not None and store.fingerprint(current) == wanted:
+            env[name] = current
+            continue
+        value = store.get(wanted)
+        if value is None:
+            raise ProveError(f"{name} is not set as it was in the failed run, and wy does "
+                             "not save secret values.\n     Set it again and retry.")
+        env[name] = os.fsdecode(value)
+    return env
+
+
+class Lab:
+    """Runs experiments, and never runs the same one twice."""
+
+    def __init__(self, store, good, bad, network=False, notify=lambda text: None):
+        self.bad, self.network, self.notify = bad, network, notify
+        self.env = failing_env(store, bad)
+        self.changes, self.undos, self.skipped = [], {}, []
+        for change in compare.compare(store, good, bad):
+            plan = undo(store, change, good, bad)
+            if isinstance(plan, str):
+                self.skipped.append((change, plan))
+            else:
+                self.changes.append(change)
+                self.undos[id(change)] = plan
+        touched = {os.path.dirname(p) for edits, _ in self.undos.values() for p in edits}
+        self.writable = [store.root, bad["cwd"], os.path.expanduser("~"),
+                         "/tmp", "/var/tmp", *filter(os.path.isdir, touched)]
+        self.timeout = max(20, 10 * bad["duration"])
+        self.seen, self.count = {}, 0
+
+    def run(self, kept, repeat=False):
+        """Rerun the command with only the `kept` changes in place."""
+        key = frozenset(map(id, kept))
+        if key in self.seen and not repeat:
+            return self.seen[key]
+        edits, env = {}, dict(self.env)
+        for change in self.changes:
+            if id(change) not in key:
+                files, variables = self.undos[id(change)]
+                edits.update(files)
+                env.update(variables)
+        env = {name: value for name, value in env.items() if value is not None}
+        result = sandbox.run(self.bad["argv"], self.bad["cwd"], env, edits,
+                             self.writable, self.network, self.timeout)
+        self.count += 1
+        if result.exit_code is None:
+            outcome = Outcome(False, -1, f"no result after {self.timeout:.0f} seconds")
+        else:
+            code = result.exit_code
+            outcome = Outcome(code == 0, code, describe_failure(result.output))
+        self.notify(f"test {self.count}: {len(kept)} of {len(self.changes)} changes kept: "
+                    + ("passes" if outcome.passed else "fails"))
+        self.seen[key] = outcome
+        return outcome
+
+
+def prove(lab):
+    def verdict(status, causes=(), outcome=None):
+        return Verdict(status, list(causes), lab.skipped, outcome, lab.count)
+
+    # First check that the experiment itself can be trusted. Undoing nothing
+    # must fail, undoing everything must pass, and both must do so twice.
+    failing = [lab.run(lab.changes, repeat=True) for _ in range(2)]
+    if all(o.passed for o in failing):
+        return verdict("passes")
+    if any(o.passed for o in failing):
+        return verdict("flaky")
+    passing = [lab.run([], repeat=True) for _ in range(2)]
+    if not any(o.passed for o in passing):
+        return verdict("unrestorable", outcome=passing[-1])
+    if not all(o.passed for o in passing):
+        return verdict("flaky")
+
+    # If the message differs between identical runs, only the exit code is stable.
+    stable = failing[0].signature == failing[1].signature
+
+    def same_failure(outcome, target):
+        if outcome.passed:
+            return False
+        if not stable:
+            return outcome.exit_code == target.exit_code
+        return outcome.signature == target.signature
+
+    causes, remaining = [], list(lab.changes)
+    while True:
+        target = lab.run(remaining)
+        if target.passed:
+            break
+
+        # A combination can fail in a new way, such as a half-finished upgrade.
+        # That says nothing about our failure, so it does not count.
+        def fails(kept):
+            return same_failure(lab.run(kept), target)
+
+        # Try the top-ranked suspect alone first. Usually it is the cause.
+        guess = remaining[:1]
+        cause = guess if fails(guess) else ddmin(remaining, fails)
+        causes.append(Cause(cause, target.error, target))
+        # Undo this cause for good. If it still fails, there is another one.
+        remaining = [c for c in remaining if c not in cause]
+
+    # A flaky command can get this far by luck, so repeat the decisive tests.
+    confirmed = bool(causes) and lab.run(remaining, repeat=True).passed and all(
+        same_failure(lab.run(c.changes, repeat=True), c.target) for c in causes)
+    return verdict("proven", causes) if confirmed else verdict("flaky")
+
+
+def current_state(store, good, bad):
+    """The failed run, brought up to date with the files as they are now."""
+    from .tracer import Trace
+    trace = Trace(reads=set(bad["files"]), missing=set(bad["missing"]),
+                  programs={p for p, f in bad["files"].items() if f.get("program")},
+                  writes={p for p, f in bad["files"].items() if f.get("self_modified")})
+    # Sites seen by either run, so an uninstalled package is still noticed.
+    previous = {"site_dirs": sorted({*good["site_dirs"], *bad["site_dirs"]}),
+                "trees": {**good.get("trees", {}), **bad.get("trees", {})}}
+    state = {**bad, **snapshot.describe(store, trace, previous)}
+    store.save_index()
+    return state
