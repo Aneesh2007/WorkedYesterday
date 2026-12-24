@@ -397,8 +397,10 @@ def describe(store, trace, previous=None):
         project_file = in_project and not packages.SITE_DIR.match(path)
         # Leave personal keys such as ~/.ssh/id_rsa alone. If the home folder itself
         # is the project, a file such as ~/.netrc is still personal.
-        personal = redact.is_personal(path) or (redact.is_secret_file(path) and not (
-            project_file and store.root != os.path.expanduser("~")))
+        real = os.path.realpath(path)
+        personal = redact.is_personal(path) or redact.is_personal(real) or (
+            redact.is_secret_file(path) and not (
+                project_file and store.root != os.path.expanduser("~")))
         copy = path not in owners and not personal and (
             project_file or not path.startswith(SYSTEM_ROOTS))
         added = store.add(path, MAX_STORED_SIZE if copy else 0)
@@ -408,8 +410,10 @@ def describe(store, trace, previous=None):
         entry = {"hash": digest, "ctime": info.st_ctime,
                  "mode": stat.S_IMODE(info.st_mode), "access": access_to(path),
                  "mtime": info.st_mtime_ns}
-        if (real := os.path.realpath(path)) != path:
+        if real != path:
             entry["real"] = real
+        if personal:
+            entry["personal"] = True
         if path in owners:
             entry["package"] = owners[path]
         if path in trace.programs:

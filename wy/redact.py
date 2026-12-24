@@ -13,20 +13,23 @@ import shlex
 
 HIDDEN = "***"
 MAX_MESSAGE = 2000
+COMPARED = 1000  # lines of a changed file
 
 SECRET_WORD = re.compile(  # but not passlib, tokenizers or author
     r"pass(?!lib|eng|iv|age|ed\b|es\b|ing\b|thr)|pwd|(?<![a-z])pw\b|secret|token(?!iz)|cred"
     r"|auth(?!or(?!iz))|jwt|cookie(?!cutter)|session|dsn|private|signature"
-    r"|bearer|salt|webhook|conn\w*.?str|keys?\b|key_", re.I)
+    r"|bearer|salt|webhook|conn(?:ect\w{0,9})?.?str|keys?\b|key_", re.I)
 # Variables of the desktop that sound secret and hold ordinary words such as "user".
-HARMLESS_VARIABLE = re.compile(r"XDG_\w+|DESKTOP_SESSION|SESSION_MANAGER|\w*PWD|\w+_SOCK")
+HARMLESS_VARIABLE = re.compile(r"XDG_\w+|DESKTOP_SESSION|SESSION_MANAGER|(?:OLD)?PWD|\w+_SOCK")
 
 SECRET_FILES = [".env*", "*.env", "*.pem", "*.key", "id_*", "*credential*",
-                "*secret*", ".netrc", ".pypirc", ".npmrc", ".pgpass", ".htpasswd"]
+                "*secret*", ".netrc", ".pypirc", ".npmrc", ".pgpass", ".htpasswd",
+                ".my.cnf", ".mylogin.cnf", ".s3cfg", ".boto", "rclone.conf"]
 SECRET_FILE_WORD = re.compile(r"(?:^|[._-])(?:pass(?:word|wd)?s?|tokens?|pwd)(?:[._-]|$)", re.I)
 # Folders in a home folder where programs keep their keys.
 PERSONAL_FOLDER = re.compile(r"/\.(?:ssh|gnupg|aws|kube|docker|azure|password-store"
-                             r"|config/(?:gh|gcloud|hub))/")
+                             r"|kaggle|composer|local/share/keyrings"
+                             r"|config/(?:gh|gcloud|hub|rclone|sops|composer))/")
 
 # Values that give themselves away, whatever they are called.
 PASSWORD_IN_URL = re.compile(r"(://)(?:[^/\s]*|[^/\s:@]+:(?!\d+/)[^\s\"']*)@")
@@ -39,8 +42,10 @@ SECRET_VALUE = re.compile(
 LONG_VALUE = re.compile(r"[\w+/=-]{20,}")
 # Options that hold a password although their name does not say so.
 TOOL_PASSWORD = re.compile(
-    r"(\bcurl\b.*?\s-[uU]\s*|\b(?:mysql|mariadb)\w*\b.*?\s-p\s*|\bsshpass\b.*?\s-p\s*"
-    r"|\bredis-cli\b.*?\s-a\s*|\blogin\b.*?\s-p\s*|\bldap\w+\b.*?\s-w\s*)([^\s-]\S*)")
+    r"(\bcurl\b.{0,200}?\s(?:-[uU]\s*|-\w{1,9}[uU]\s+|--(?:proxy-)?user[\s=]\s*)"
+    r"|\b(?:mysql|mariadb)\w*\b.{0,200}?\s-p\s*|\bsshpass\b.{0,200}?\s-p\s*"
+    r"|\bredis-cli\b.{0,200}?\s-a\s*|\blogin\b.{0,200}?\s-p\s*"
+    r"|\bldap\w{1,20}\b.{0,200}?\s-w\s*)([^\s-]\S*)")
 AUTHORIZATION = re.compile(r"(authorization[\"']?\s*[:=,]?\s*[\"']?(?:\w+\s+)?)([^\s\"']+)", re.I)
 
 # In source code a secret has to be written as a quoted string. Everywhere else
@@ -112,7 +117,13 @@ def diff(path, old, new, limit=8):
     a, b = old.splitlines(), new.splitlines()
     hide = holds_secrets(path, old) or holds_secrets(path, new)
     shown = []
-    for tag, a1, a2, b1, b2 in difflib.SequenceMatcher(None, a, b, False).get_opcodes():
+    # Comparing takes longer and longer for long files, and we show only a few lines.
+    start = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+    cut = max(len(a), len(b)) > start + COMPARED
+    matcher = difflib.SequenceMatcher(None, a[start:start + COMPARED],
+                                      b[start:start + COMPARED], False)
+    for tag, *ends in matcher.get_opcodes():
+        a1, a2, b1, b2 = (start + end for end in ends)
         if tag == "equal":
             continue
         if not hide:
@@ -125,7 +136,8 @@ def diff(path, old, new, limit=8):
         for offset, line in enumerate(removed[len(added):]):
             shown.append(f"old line {a1 + len(added) + offset + 1}: {_name(path, line)}removed")
     extra = len(shown) - limit
-    shown = shown[:limit] + ([f"... {extra} more changed lines"] if extra > 0 else [])
+    shown = shown[:limit] + ([f"... {'' if cut else f'{extra} '}more changed lines"]
+                             if extra > 0 else [])
     if hide and shown:
         shown.append("(values hidden: this file may hold secrets)")
     return shown

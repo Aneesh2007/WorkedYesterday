@@ -116,6 +116,20 @@ class RedactTest(unittest.TestCase):
         shown = redact.diff("s.ini", "password=aaaa\nold_key=1\n", "password=bbbb\n")
         self.assertEqual(shown[:2], ["line 1: password changed", "old line 2: old_key removed"])
 
+    def test_long_input_does_not_take_long(self):
+        lock = "".join(f'"p{i}": "1.{i % 9}.0",\n' for i in range(20000))
+        words = " ".join(["mysql curl conn login"] * 12000)
+        one_line = "{" + ", ".join(f'"login": "u{i}", "password": "secret{i}"' for i in range(9000)) + "}"
+        started = time.monotonic()
+        shown = redact.diff("lock.json", lock, lock.replace(".3.0", ".3.1"))
+        redact.diff("x.json", one_line, one_line.replace("u7", "v7"))
+        for text in (words, one_line, "conn" * 50000, "." * 200000):
+            redact.holds_secrets("x.txt", text)
+            redact.secret_values("x.txt", text)
+            redact.text(text)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(shown[:2], ['-"p3": "1.3.0",', '+"p3": "1.3.1",'])
+
     def test_messages_and_commands(self):
         self.assertEqual(redact.text("login failed for hunter2", {"hunter2"}),
                          "login failed for ***")
@@ -204,6 +218,14 @@ class StoreSecretsTest(ProjectTest):
         self.fails("sh", "run.sh", API_TOKEN="other")
         self.assertNotIn("hunter2old", self.prove())
 
+    def test_passwords_of_database_programs(self):
+        self.write("run.sh", "[ $MODE = good ] || { echo Error: no entry with $MYSQL_PWD; exit 1; }\n")
+        self.passes("sh", "run.sh", MODE="good", MYSQL_PWD="correcthorse")
+        self.fails("sh", "run.sh", MODE="evil", MYSQL_PWD="correcthorse")
+        self.assertIn("Error: no entry with ***", self.prove())
+        for command in ("curl --user bob:hunter22 x", "curl -su bob:hunter22 x"):
+            self.assertNotIn("hunter22", redact.command(command.split()))
+
     def test_link_target_and_unknown_command(self):
         os.symlink("https://bob:hunter2a@h/x", os.path.join(self.dir, "link"))
         self.write("run.sh", '[ "$(readlink link)" = https://bob:hunter2a@h/x ]\n')
@@ -216,11 +238,16 @@ class StoreSecretsTest(ProjectTest):
         self.assertNotIn("hunter2", self.wy("run", "API_TOKEN=hunter2", "x").stderr)
 
     def test_personal_keys_are_never_copied(self):
-        names = (".ssh/work_key", ".ssh/id_rsa", ".kube/config", ".docker/config.json", ".netrc")
+        names = [".ssh/work_key", ".ssh/id_rsa", ".kube/config", ".docker/config.json", ".netrc",
+                 ".my.cnf", ".s3cfg", ".boto", ".config/rclone/rclone.conf",
+                 ".kaggle/kaggle.json", ".composer/auth.json", ".config/sops/age/keys.txt",
+                 ".local/share/keyrings/login.keyring"]
         for name in names:
             self.write("home/" + name, f"hunter2 {name}\n")
         self.write("home/work/x", "")
         home = os.path.join(self.dir, "home")
+        os.symlink(f"{home}/.ssh/work_key", f"{home}/work/deploy")
+        names.append("work/deploy")
         script = " ".join(f"{home}/{name}" for name in names)
         for folder in ("home/work", "home"):  # as a project beside them, and around them
             env = {**self.env, "HOME": home, "WY_STRACE": find_strace()}

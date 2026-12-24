@@ -278,7 +278,10 @@ class Lab:
                     found.add(value)
             for path, entry in run["files"].items():
                 if "package" not in entry and not path.startswith(snapshot.SYSTEM_ROOTS):
-                    text = (store.get(entry["hash"]) or b"").decode("utf-8", "replace")
+                    data = store.get(entry["hash"])
+                    if data is None and entry.get("personal"):
+                        data = (snapshot.read_file(path) or (b"",))[0]
+                    text = (data or b"").decode("utf-8", "replace")
                     if text and redact.holds_secrets(path, text):
                         found |= redact.secret_values(path, text)
         return found
