@@ -200,11 +200,30 @@ The whole file is judged, not each line, because a value can sit on a different
 line from its name, as in a YAML list or a CSV column. Known secrets are also cut
 out of the error messages that `wy prove` prints.
 
+### Guessing goes wrong in both directions
+
+We asked testers to attack this guess. A second tester repeated every result before
+we believed it. They found leaks:
+
+- A random key ending in `==` looked like a setting. `wy` printed the key as its *name*.
+- `password.txt` was shown in full, because no line in it says "password".
+- `wy log` showed `curl -u bob:hunter2`. The option `-u` doesn't sound secret.
+
+They also found the opposite. On a Linux desktop the variable `DESKTOP_SESSION` holds
+"ubuntu", and "session" sounds secret, so `wy` cut the word "ubuntu" out of every error.
+Hiding too much is a bug as well: people stop trusting a tool that prints `***`
+everywhere. A long value now counts as a key only if it looks random, meaning that
+letters, capitals and digits keep changing places. In a long file name they form words.
+See `looks_random` in `wy/redact.py`.
+
 It is still a guess. In source code, `connect("bob", "hunter2")` has no telling
 word, so a change to that line would be shown. And `wy run` never alters your own
 program's output, so a program that prints its password still does.
 
-**Try it.** Run the same passing command twice, and count the files in
+**Try it.** Call `redact.looks_random` on a few of your own file names and on the
+output of `openssl rand -base64 18`. Can you find a name that it takes for a key?
+
+Then run the same passing command twice, and count the files in
 `.wy/objects` after each run. Why does the number stay the same?
 
 ---
@@ -666,7 +685,7 @@ explain the failure you get.
 ## What the tool cannot do yet
 
 - **Undo system files, very large files or a new Python version.** It says so.
-- **Undo personal keys outside the project**, such as `~/.ssh/id_rsa`. It never copies them.
+- **Undo personal keys**, such as `~/.ssh/id_rsa`. It never copies them.
 - **See outside your machine.** Remote APIs and databases are invisible.
 - **Notice a different command.** `pytest` and `pytest -v` have separate histories.
 - **Prove anything on an older kernel.** That needs Linux 6.6 or newer (`uname -r`).

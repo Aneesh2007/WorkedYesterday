@@ -107,11 +107,16 @@ AES-256-GCM. The key is in `~/.local/share/wy/key`, outside the project.
 - A `.wy` folder that is copied or published by accident can't be read. Someone who
   can already read your home folder can read both.
 - If you lose the key, delete `.wy` and record again.
-- Personal keys outside the project, such as `~/.ssh/id_rsa`, are never copied.
+- Personal keys are never copied: files outside the project that look like keys, and
+  everything in folders such as `~/.ssh`, `~/.aws`, `~/.kube` and `~/.docker`.
+- The list of files a command uses is kept in a nameless temporary file while it runs,
+  so nothing readable is left behind.
 
 When `wy` shows what changed, it hides the values in any file that looks as if it
-holds secrets. This is a guess and can miss some, so look before you share output.
-Your own command's output is shown unchanged.
+holds secrets. It also hides passwords in command lines and in error messages. This is
+a guess and can miss some, such as `connect("bob", "x")` or an unusual option like
+`app -pSECRET`, so look before you share output. Your own command's output is shown
+unchanged.
 
 ## How safe is `wy prove`?
 

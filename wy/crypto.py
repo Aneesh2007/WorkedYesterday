@@ -13,6 +13,7 @@ import ctypes.util
 import hashlib
 import hmac
 import os
+import pwd
 
 MAGIC, NONCE, TAG = b"WY1", 12, 16
 GET_TAG, SET_TAG = 0x10, 0x11
@@ -110,7 +111,13 @@ class Box:
 
 
 def key_path():
-    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    # A relative path would put the key in whatever folder we happen to be in.
+    base = os.environ.get("XDG_DATA_HOME", "")
+    if not os.path.isabs(base):
+        home = os.environ.get("HOME", "")
+        if not os.path.isabs(home):
+            home = pwd.getpwuid(os.getuid()).pw_dir
+        base = os.path.join(home, ".local/share")
     return os.path.join(base, "wy", "key")
 
 
@@ -119,7 +126,10 @@ def load_box():
     or accidentally published .wy folder cannot be read."""
     path = key_path()
     if not os.path.exists(path):
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        try:
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        except OSError as error:
+            raise CryptoError(f"cannot create a key in {path}: {error.strerror}")
         draft = f"{path}.{os.getpid()}.{os.urandom(4).hex()}"
         with os.fdopen(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
             f.write(os.urandom(32))

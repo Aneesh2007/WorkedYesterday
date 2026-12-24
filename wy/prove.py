@@ -157,7 +157,7 @@ def undo(store, change, good, bad):
         return {change.name: change.old}, {}
     if not store.has(change.old_hash):
         if redact.is_secret_file(change.name):
-            return "it looks like a personal key outside the project, so wy never copied it"
+            return "it looks like a personal key, so wy never copied it"
         return "its old contents were not saved (a system file, or too large)"
     return {change.name: ["file", good["files"][change.name].get("mode", 0o644),
                           store.object_path(change.old_hash), change.old_hash]}, {}
@@ -194,7 +194,7 @@ class Lab:
             else:
                 self.changes.append(change)
                 self.undos[id(change)] = plan
-        self.secrets = self._secrets(store, compare.compare(store, good, bad))
+        self.secrets = self._secrets(store, good, bad)
         touched = {os.path.dirname(p) for edits, _ in self.undos.values() for p in edits}
         self.writable = [store.root, bad["cwd"], os.path.expanduser("~"),
                          "/tmp", "/var/tmp", *filter(os.path.isdir, touched)]
@@ -203,14 +203,20 @@ class Lab:
         self.keep = list(good.get("places", {}))
         self.seen, self.count = {}, 0
 
-    def _secrets(self, store, changes):
+    def _secrets(self, store, good, bad):
         """Every secret we know of, so that no error message can repeat one."""
-        found = {value for name, value in self.env.items()
-                 if redact.SECRET_WORD.search(name) and len(value) >= 4}
-        for change in changes:
-            for text in compare.both_versions(store, change) or ():
-                if redact.holds_secrets(change.name, text):
-                    found |= redact.secret_values(change.name, text)
+        found = redact.arguments(bad["argv"])
+        for run in (good, bad):
+            for name, digest in run["env"].items():
+                value = os.fsdecode(store.get(digest) or b"")
+                if (redact.SECRET_WORD.search(name) and len(value) >= 4
+                        and not redact.HARMLESS_VARIABLE.fullmatch(name)):
+                    found.add(value)
+            for path, entry in run["files"].items():
+                if "package" not in entry and not path.startswith(snapshot.SYSTEM_ROOTS):
+                    text = (store.get(entry["hash"]) or b"").decode("utf-8", "replace")
+                    if text and redact.holds_secrets(path, text):
+                        found |= redact.secret_values(path, text)
         return found
 
     def run(self, kept, repeat=False):

@@ -6,12 +6,15 @@ tells us what the command really used, with no cooperation from the command.
 """
 
 import codecs
+import io
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
+
+from . import redact
 
 OPEN_CALLS = {"open", "openat", "openat2", "creat"}
 EXEC_CALLS = {"execve", "execveat"}
@@ -73,9 +76,11 @@ def run_traced(argv):
     """Run argv normally (same terminal, same environment) and return its Trace."""
     strace = find_strace()
     if shutil.which(argv[0]) is None:
-        raise CannotStart(f"command not found, or not allowed to run: {argv[0]}")
-    with tempfile.TemporaryDirectory(prefix="wy-") as tmp:
-        log = os.path.join(tmp, "trace.log")
+        raise CannotStart("command not found, or not allowed to run: "
+                          + redact.command(argv[:1]))
+    # The log names every file the command used. This file has no name of its own, so
+    # nothing stays on the disk, even if wy is killed.
+    with tempfile.TemporaryFile() as log:
         process = subprocess.Popen([
             strace,
             "-f",               # follow child processes
@@ -85,17 +90,18 @@ def run_traced(argv):
             "--seccomp-bpf",    # only stop the program on calls we listed
             "-e", "signal=none",
             "-e", "trace=" + ",".join("?" + name for name in TRACED),
-            "-o", log, "--", *argv])
+            "-o", f"/proc/{os.getpid()}/fd/{log.fileno()}", "--", *argv])
         while True:
             try:
                 code = process.wait()
                 break
             except KeyboardInterrupt:
                 continue  # Ctrl+C also reached the command; let it shut down
-        if not os.path.exists(log) or os.path.getsize(log) == 0:
+        log.seek(0)
+        lines = io.TextIOWrapper(log, encoding="utf-8", errors="surrogateescape")
+        trace = parse(lines, os.getcwd())
+        if log.tell() == 0:
             raise TraceError("strace could not trace this command")
-        with open(log, encoding="utf-8", errors="surrogateescape") as lines:
-            trace = parse(lines, os.getcwd())
     trace.exit_code = code if code >= 0 else 128 - code
     return trace
 

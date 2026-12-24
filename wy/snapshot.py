@@ -392,9 +392,12 @@ def describe(store, trace, previous=None):
             continue
         in_project = path.startswith(store.root + os.sep)
         project_file = in_project and not packages.SITE_DIR.match(path)
-        # Outside the project, leave personal keys such as ~/.ssh/id_rsa alone.
-        copy = path not in owners and (project_file or not (
-            path.startswith(SYSTEM_ROOTS) or redact.is_secret_file(path)))
+        # Leave personal keys such as ~/.ssh/id_rsa alone. If the home folder itself
+        # is the project, a file such as ~/.netrc is still personal.
+        personal = redact.is_personal(path) or (redact.is_secret_file(path) and not (
+            project_file and store.root != os.path.expanduser("~")))
+        copy = path not in owners and not personal and (
+            project_file or not path.startswith(SYSTEM_ROOTS))
         added = store.add(path, MAX_STORED_SIZE if copy else 0)
         if added is None:
             continue  # a folder, a socket, or already deleted

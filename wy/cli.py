@@ -30,6 +30,12 @@ def shorten(path, root):
     return os.path.relpath(path, root) if path.startswith(root + os.sep) else path
 
 
+def describe(change, root):
+    """One line about a change. Names and link targets can hold secrets too."""
+    return (f"{change.kind} {redact.text(shorten(change.name, root))}: "
+            f"{redact.text(change.what)}")
+
+
 def run(argv):
     store = snapshot.Store.locate(os.getcwd())
     good = store.last_success(argv, os.getcwd())
@@ -68,7 +74,7 @@ def report(store, good, bad):
     say(f"[wy] {len(changes)} change(s) since then. Suspects, most likely first "
         "(not yet proven):\n")
     for number, change in enumerate(likely[:10], 1):
-        say(f"  {number}. {change.kind} {shorten(change.name, store.root)}: {change.what}")
+        say(f"  {number}. {describe(change, store.root)}")
         say(f"     why: {change.why}")
         for line in compare.text_diff(store, change):
             say(f"       {line}")
@@ -77,7 +83,7 @@ def report(store, good, bad):
     if unlikely:
         names = ", ".join(shorten(c.name, store.root) for c in unlikely[:6])
         more = f" and {len(unlikely) - 6} more" if len(unlikely) > 6 else ""
-        say(f"\n  Probably unrelated: {names}{more}")
+        say(f"\n  Probably unrelated: {redact.text(names)}{more}")
     say("\n[wy] To find out for certain, run: wy prove")
 
 
@@ -109,7 +115,7 @@ def prove_cause(network):
     if live:
         print("\r\033[K", end="", file=sys.stderr)
     explain(store, verdict, network, lab.secrets)
-    bad["verdict"] = [f"{c.kind} {shorten(c.name, store.root)}: {c.what}"
+    bad["verdict"] = [describe(c, store.root)
                       for cause in verdict.causes for c in cause.fixes or cause.changes]
     store.save_run(bad)
     say(f"\n[wy] {verdict.experiments} test runs in {time.monotonic() - started:.1f}s, "
@@ -131,8 +137,7 @@ def explain(store, verdict, network, secrets):
         say(f"       {redact.text(verdict.outcome.error, secrets)}")
         say(f"     The cause is something wy did not undo{offline}.")
         for change, reason in verdict.skipped:
-            say(f"     - could not undo {change.kind} "
-                f"{shorten(change.name, store.root)} ({change.what}): {reason}")
+            say(f"     - could not undo {describe(change, store.root)}: {reason}")
     for number, cause in enumerate(verdict.causes, 1):
         many = f" {number} of {len(verdict.causes)}" if len(verdict.causes) > 1 else ""
         together = " (these cause it together)" if len(cause.changes) > 1 else ""
@@ -140,8 +145,7 @@ def explain(store, verdict, network, secrets):
         for change in cause.changes:
             enough = "   <- undoing only this fixes it" if (
                 len(cause.changes) > 1 and change in cause.fixes) else ""
-            say(f"       {change.kind} {shorten(change.name, store.root)}: "
-                f"{change.what}{enough}")
+            say(f"       {describe(change, store.root)}{enough}")
             for line in compare.text_diff(store, change):
                 say(f"         {line}")
         error = redact.text(cause.error, secrets)
@@ -208,6 +212,9 @@ def main(args=None):
         if args == ["--version"]:
             print("wy", __version__)
             return 0
+    except KeyboardInterrupt:
+        say("\n[wy] Stopped.")
+        return 130
     except tracer.TraceError as error:
         say(f"[wy] {error}")
         return 127
