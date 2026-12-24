@@ -567,6 +567,11 @@ everything must pass, twice each. Scientists call these controls. If the first
 passes, the problem is fixed, flaky or needs the network. If the second fails,
 the cause is something we did not undo, and we say so.
 
+The failure must also be *yours*. A sandbox can break a command by itself. If the exit
+code differs from the recorded one, or the failed run talked to a service that the
+sandbox cuts off, `wy` stops and says so. It also stops at errors that only an overlay
+gives, such as "Invalid cross-device link" when a folder is renamed.
+
 **2. The same failure, not just any failure.** Say `front 2.0` needs `core 2.0`.
 Undo only `core` and the program breaks with a *new* error, "mismatch". If we
 counted that as a failure, we would blame the wrong change. So we compare the exit
@@ -586,7 +591,14 @@ two identical runs must agree on a failure before we chase it.
 **3. More than one cause.** After finding a cause, we undo it and look again. If
 the command still fails, there is another cause, so we repeat.
 
-**4. Confirmation.** A flaky command can pass the checks by luck, so the deciding
+**4. Drop the innocent.** Say you changed a template and its expected output together.
+Both are fine, but while `wy` tests other things it undoes only one of them, and *that*
+fails. If the message looks like the real one, such as "Build failed", an innocent file
+is blamed. So at the end `drop_innocent` takes everything it was about to blame and
+looks for the smallest part that repairs the command. It tries every combination of up
+to 6 changes. What isn't needed for the repair is not named.
+
+**5. Confirmation.** A flaky command can pass the checks by luck, so the deciding
 tests run once more at the end. This makes a wrong answer less likely, not
 impossible.
 
@@ -596,9 +608,17 @@ the harmless edit together with the real cause. How a failure is *printed* is no
 the failure *is*, so a message now also matches a cut-off copy of itself. The unit tests
 had passed. Rerunning the real packages showed the bug: 26 test runs instead of 8.
 
+Messages can also change by themselves. Python prints a set in a different order each
+time, so `wy` ignores the order of the words. If two identical runs still disagree, it
+starts again with a looser rule: the same type of error, then the same test, and in the
+end only the same exit code.
+
 **Try it.** In `prove` in `wy/prove.py`, remove `same_message` from the `for` loop, so that
 failures are compared by test name only. Run `tests/test_failures.py`. Which test fails, and what
 does `wy` blame now?
+
+Then put it back, and make `prove` skip `drop_innocent` (use `all_needed = True`). Run
+`tests/test_honest_proof.py`. Who is blamed in `test_innocent_pair_changed_in_step`?
 
 ### What we can't undo
 
@@ -727,6 +747,9 @@ explain the failure you get.
   `out`, `wy` finds no change, since the command created that folder itself.
 - **Undo personal keys**, such as `~/.ssh/id_rsa`. It never copies them.
 - **See outside your machine.** Remote APIs and databases are invisible.
+- **Know the message of the recorded failure.** `wy run` doesn't keep the output, so `wy
+  prove` can compare only the exit code. If the sandbox breaks a command in its own way
+  with the same exit code, and hides the reason, the proof can be wrong.
 - **Notice a different command.** `pytest` and `pytest -v` have separate histories.
 - **Prove anything on an older kernel.** That needs Linux 6.6 or newer (`uname -r`).
 

@@ -357,6 +357,7 @@ def take(store, argv, trace, duration, previous=None):
         "argv": argv,
         "cwd": os.getcwd(),
         "exit_code": trace.exit_code,
+        "services": sorted(trace.services),
         "written": sorted(p for p in trace.writes if os.path.lexists(p)),
         "finished": finished,
         "duration": duration,

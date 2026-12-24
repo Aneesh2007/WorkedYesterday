@@ -25,8 +25,11 @@ PROBE_CALLS = {"stat", "lstat", "newfstatat", "statx",
                "access", "faccessat", "faccessat2", "readlink", "readlinkat"}
 LIST_CALLS = {"getdents", "getdents64"}
 MAKE_CALLS = {"mkdir", "mkdirat", "symlink", "symlinkat", "link", "linkat"}
-TRACED = sorted(OPEN_CALLS | EXEC_CALLS | FORK_CALLS | RENAME_CALLS
-                | PROBE_CALLS | LIST_CALLS | MAKE_CALLS | {"chdir", "fchdir"})
+TRACED = sorted(OPEN_CALLS | EXEC_CALLS | FORK_CALLS | RENAME_CALLS | PROBE_CALLS
+                | LIST_CALLS | MAKE_CALLS | {"chdir", "fchdir", "connect", "bind"})
+
+# Services that programs contact by themselves: name lookups and the system log.
+SYSTEM_SERVICES = re.compile(r"(/var)?/run/(nscd|systemd|dbus)/|/dev/log$")
 
 # Kernel-generated views, not real files. Their contents change constantly.
 IGNORED_ROOTS = ("/proc/", "/sys/", "/dev/")
@@ -56,6 +59,7 @@ class Trace:
     missing: set = field(default_factory=set)   # looked for, not there
     found: set = field(default_factory=set)     # looked for, and there
     listed: set = field(default_factory=set)    # folders whose names were read
+    services: set = field(default_factory=set)  # connected to, and not started by itself
 
     @property
     def modified_inputs(self):
@@ -140,9 +144,32 @@ def complete_calls(lines):
         yield pid, text, pending
 
 
+def address(args):
+    """The address in a connect() or bind() call: a socket file, or host:port."""
+    if path := re.search(r'sun_path=(@?)"((?:[^"\\]|\\.)*)"', args):
+        return path[1] + unescape(path[2])
+    port = re.search(r"sin6?_port=htons\((\d+)\)", args)
+    host = re.search(r'inet_(?:addr\(|pton\(AF_INET6, )"([^"]*)"', args)
+    return f"{host[1]}:{port[1]}" if port and host else None
+
+
+def outside(contacted, opened):
+    """Which of the contacted services were not opened by the command itself?"""
+    ports = {name.rsplit(":", 1)[1] for name in opened if ":" in name}
+
+    def own(name):
+        if ":" not in name or name[0] in "/@":
+            return name in opened
+        host, port = name.rsplit(":", 1)
+        # Port 0 asks the kernel for any free port, and those have high numbers.
+        return port == "0" or (host.startswith(("127.", "::1", "::ffff:127.")) and (
+            port in ports or ("0" in ports and int(port) >= 32768)))
+    return {name for name in contacted if not own(name) and not SYSTEM_SERVICES.match(name)}
+
+
 def parse(lines, start_dir):
     trace = Trace()
-    cwd = {}
+    cwd, contacted, opened_ports = {}, set(), set()
 
     for pid, text, pending in complete_calls(lines):
         if pid not in cwd:
@@ -156,6 +183,12 @@ def parse(lines, start_dir):
             continue
         name, args, result, opened, error = match.groups()
         ok = result != "?" and not result.startswith("-")
+
+        if name in ("connect", "bind"):
+            # A connection that must not block is still "in progress" at this point.
+            if (ok or error == "EINPROGRESS") and (where := address(args)):
+                (contacted if name == "connect" else opened_ports).add(where)
+            continue
 
         dirs = [(kind, unescape(path)) for kind, path in DIRFD.findall(args)]
         for kind, path in dirs:
@@ -219,4 +252,5 @@ def parse(lines, start_dir):
                 trace.reads.add(path)
             if writing:
                 trace.writes.add(path)
+    trace.services = outside(contacted, opened_ports)
     return trace

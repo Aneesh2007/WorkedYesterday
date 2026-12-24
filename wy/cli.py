@@ -134,8 +134,23 @@ def explain(store, verdict, network, secrets):
         say(f"     The problem is already fixed, comes and goes,{offline or ' or depends on'}")
         say("     something outside your files.")
     elif verdict.status == "flaky":
-        say("\n[wy] FLAKY. Identical runs sometimes pass and sometimes fail, so no")
-        say("     change can be blamed reliably.")
+        say("\n[wy] FLAKY. Identical runs give different results, so no change can be")
+        say("     blamed reliably.")
+    elif verdict.status == "different":
+        say("\n[wy] NOT PROVEN. The command fails in another way than when you ran it:")
+        say(f"       {redact.text(verdict.outcome.error, secrets) or 'no message'} "
+            f"(exit code {verdict.outcome.exit_code})")
+        say(f"     Something changed since then, or it cannot run in a sandbox{offline}.")
+    elif verdict.status == "services":
+        say("\n[wy] NOT PROVEN. The failed run used services that the sandbox cuts off, and the")
+        say("     last success did not, so an experiment could fail for that reason alone:")
+        for name in verdict.services[:5]:
+            say(f"       {redact.text(name)}")
+        say("     Try: wy prove --network")
+    elif verdict.status == "limited":
+        say("\n[wy] NOT PROVEN. The sandbox cannot do something that the command needs:")
+        say(f"       {redact.text(verdict.outcome.error, secrets)}")
+        say("     This says nothing about your real files, so no change can be blamed.")
     elif verdict.status == "unrestorable":
         say("\n[wy] NOT PROVEN. It still fails after undoing everything wy can undo:")
         say(f"       {redact.text(verdict.outcome.error, secrets)}")
@@ -147,16 +162,20 @@ def explain(store, verdict, network, secrets):
         together = " (these cause it together)" if len(cause.changes) > 1 else ""
         say(f"\n[wy] PROVEN CAUSE{many}{together}")
         for change in cause.changes:
-            enough = "   <- undoing only this fixes it" if (
-                len(cause.changes) > 1 and change in cause.fixes) else ""
+            enough = "" if len(cause.changes) == 1 or change not in cause.fixes else (
+                "   <- undoing only this fixes it" if len(verdict.causes) == 1 else
+                "   <- undoing only this is enough for this cause")
             say(f"       {describe(change, store.root)}{enough}")
             for line in compare.text_diff(store, change):
                 say(f"         {line}")
         error = redact.text(cause.error, secrets)
         say(f"     leads to: {error or 'a failure with no message'}")
     if verdict.causes:
-        what = "this" if sum(len(c.changes) for c in verdict.causes) == 1 else "these"
-        say(f"\n     Proof: undoing only {what} makes the command pass.")
+        count = sum(len(c.changes) for c in verdict.causes)
+        say(f"\n     Proof: undoing only {'this' if count == 1 else 'these'} makes the "
+            "command pass.")
+        if verdict.all_needed and count > 1:
+            say("     Every one of them is needed: all of these must be undone.")
 
 
 def log():

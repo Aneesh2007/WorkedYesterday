@@ -4,9 +4,11 @@ Each experiment keeps some of the changes, undoes the others in a sandbox, and
 reruns the command. ddmin decides which experiments to do.
 """
 
+import difflib
 import os
 import re
 from dataclasses import dataclass, field
+from itertools import combinations
 
 from . import compare, redact, sandbox, snapshot
 from .ddmin import ddmin
@@ -17,6 +19,11 @@ ERROR_LINE = re.compile(
 PYTEST_SUMMARY = re.compile(r"^=+ short test summary info =+$")
 PYTEST_FAILED = re.compile(r"^(?:FAILED|ERROR) (.+?)(?: - (.*))?$")
 PYTEST_SECTION = re.compile(r"^_+ (.*[^_ ].*) _+$")
+ERROR_TYPE = re.compile(r"((?:\w+\.)*\w*(?:Error|Exception|Exit|Interrupt))\b")
+# Errors that come from the sandbox: files on an overlay cannot do everything.
+SANDBOX_LIMIT = re.compile("Invalid cross-device link|Device or resource busy|"
+                           "Value too large for defined data type|Bad owner or permissions")
+MAX_COMBINED = 6  # changes of which we try every combination
 
 
 class ProveError(Exception):
@@ -28,9 +35,11 @@ class Outcome:
     passed: bool
     exit_code: int
     output: str = ""
+    usual: set = field(default_factory=set)  # lines that are printed on success as well
 
-    def __post_init__(self):
-        self.failures = [] if self.passed else read_failures(self.output)
+    @property
+    def failures(self):
+        return [] if self.passed else read_failures(self.output, self.usual)
 
     @property
     def error(self):
@@ -40,21 +49,34 @@ class Outcome:
 @dataclass
 class Cause:
     changes: list
-    error: str      # the failure they lead to
-    fails: object   # does this failure appear with only these changes kept?
+    failure: tuple  # the (test, message) they lead to
     fixes: list = field(default_factory=list)  # changes that are enough to undo alone
+
+    @property
+    def error(self):
+        return in_words(*self.failure)
 
 
 @dataclass
 class Verdict:
-    status: str     # proven, passes, flaky, unrestorable
+    status: str     # proven, passes, flaky, unrestorable, different, services, limited
     causes: list = field(default_factory=list)
     skipped: list = field(default_factory=list)   # (change, reason it can't be undone)
     outcome: Outcome = None
     experiments: int = 0
+    services: list = field(default_factory=list)
+    all_needed: bool = False  # must every change that we name be undone?
 
 
-def read_failures(output):
+class Unclear(Exception):
+    """This way of recognising a failure does not work for this command."""
+
+
+class GiveUp(Exception):
+    """There will be no proof: (status, outcome)."""
+
+
+def read_failures(output, usual=()):
     """What went wrong: a list of (test, message). Only pytest names its tests."""
     lines = [re.sub(r"\x1b\[[0-9;]*m", "", line).rstrip() for line in output.splitlines()]
     starts = [i for i, line in enumerate(lines) if PYTEST_SUMMARY.match(line)]
@@ -76,6 +98,7 @@ def read_failures(output):
             found.append((test, next((m for m in full if m.startswith(start)), short)))
         if found:
             return found
+    lines = [line for line in lines if without_numbers(line) not in usual]
     errors = [m.group(1) for m in map(ERROR_LINE.match, lines) if m]
     return [("", errors[-1] if errors else next(filter(None, map(str.strip, lines[::-1])), ""))]
 
@@ -89,21 +112,46 @@ def without_numbers(message):
     return re.sub(r"\d+", "#", re.sub(r"0x[0-9a-fA-F]+", "#", message))
 
 
+def words(message):
+    return re.findall(r"\w+", without_numbers(message))
+
+
+def error_type(message):
+    match = ERROR_TYPE.match(message)
+    return match and match.group(1)
+
+
+# Four ways to say that two failures are the same one, the strictest first.
+
 def same_message(one, other):
     """The same test with the same message, even if one of them was printed shorter."""
     (test_a, a), (test_b, b) = one, other
+    if test_a != test_b:
+        return False
+    # Python prints a set in a different order each time.
+    if sorted(words(a)) == sorted(words(b)) and (a and b or a == b):
+        return True
     a, b = (without_numbers(re.sub(r"\.\.\.$", "", message)) for message in (a, b))
-    if test_a and test_b:
-        return test_a == test_b and (a.startswith(b) or b.startswith(a))
-    return a == b
+    return bool(test_a) and (a.startswith(b) or b.startswith(a))
+
+
+def same_type(one, other):
+    return one[0] == other[0] and None is not error_type(one[1]) == error_type(other[1])
 
 
 def same_test(one, other):
-    return one[0] == other[0]
+    return bool(one[0]) and one[0] == other[0]
 
 
 def same_exit_code(one, other):
-    return True  # we only compare failures with equal exit codes
+    return True  # alike() compares the codes
+
+
+def similar(one, other):
+    """Could this be the same failure with, say, another greeting in its message?"""
+    (test_a, a), (test_b, b) = one, other
+    return test_a == test_b and error_type(a) == error_type(b) and (
+        difflib.SequenceMatcher(None, words(a), words(b)).ratio() > 0.5)
 
 
 def by_evidence(changes, output):
@@ -197,6 +245,9 @@ class Lab:
 
     def __init__(self, store, good, bad, network=False, notify=lambda text: None):
         self.bad, self.network, self.notify = bad, network, notify
+        # Services that only the failed run used, and that the sandbox cuts off.
+        self.cut_off = [] if network else sorted(
+            {*bad.get("services", [])} - {*good.get("services", [])})
         self.key = store.box.master
         self.env = failing_env(store, bad)
         self.changes, self.undos, self.skipped = [], {}, []
@@ -214,7 +265,7 @@ class Lab:
         self.timeout = max(20, 10 * bad["duration"], 10 * good["duration"])
         # Emptying one of these must not remove it: it was there before.
         self.keep = list(good.get("places", {}))
-        self.seen, self.count = {}, 0
+        self.seen, self.count, self.usual = {}, 0, set()
 
     def _secrets(self, store, good, bad):
         """Every secret we know of, so that no error message can repeat one."""
@@ -254,16 +305,22 @@ class Lab:
             outcome = Outcome(False, -1, f"no result after {self.timeout:.0f} seconds")
         else:
             code = result.exit_code
-            outcome = Outcome(code == 0, code, result.output)
+            outcome = Outcome(code == 0, code, result.output, self.usual)
         self.notify(f"test {self.count}: {len(kept)} of {len(self.changes)} changes kept: "
                     + ("passes" if outcome.passed else "fails"))
         self.seen[key] = outcome
         return outcome
 
+    def fixed_by(self, undone, repeat=False):
+        """Does the command pass when we undo only these changes?"""
+        undone = set(map(id, undone))
+        return self.run([c for c in self.changes if id(c) not in undone], repeat).passed
+
 
 def prove(lab):
-    def verdict(status, causes=(), outcome=None):
-        return Verdict(status, list(causes), lab.skipped, outcome, lab.count)
+    def verdict(status, outcome=None, **more):
+        return Verdict(status, skipped=lab.skipped, outcome=outcome,
+                       experiments=lab.count, **more)
 
     # First check that the experiment itself can be trusted. Undoing nothing
     # must fail, undoing everything must pass, and both must do so twice.
@@ -272,65 +329,127 @@ def prove(lab):
         return verdict("passes")
     if any(o.passed for o in failing):
         return verdict("flaky")
+    # And the failure must be the one that was recorded, not one of the sandbox's own.
+    if lab.bad["exit_code"] not in [o.exit_code for o in failing]:
+        return verdict("different", failing[-1])
+    if lab.cut_off:
+        return verdict("services", services=lab.cut_off)
     passing = [lab.run([], repeat=True) for _ in range(2)]
     if not any(o.passed for o in passing):
-        return verdict("unrestorable", outcome=passing[-1])
+        return verdict("unrestorable", passing[-1])
     if not all(o.passed for o in passing):
         return verdict("flaky")
+    lab.usual.update(without_numbers(line.rstrip()) for o in passing
+                     for line in o.output.splitlines())
 
-    # How can we recognise a failure? Use the strictest way in which two identical
-    # runs agree: test and message, or only the test, or only the exit code.
-    def shows(outcome, failure):
-        return any(same(failure, other) for other in outcome.failures)
+    # How can we recognise a failure? Use the strictest way in which identical runs agree.
+    for same in (same_message, same_type, same_test, same_exit_code):
+        try:
+            causes = find_causes(lab, same, failing)
+            causes, all_needed = drop_innocent(lab, causes)
+            confirm(lab, causes)
+            return verdict("proven", causes=causes, all_needed=all_needed)
+        except Unclear:
+            continue
+        except GiveUp as reason:
+            return verdict(*reason.args)
+    return verdict("flaky")
 
-    for same in (same_message, same_test, same_exit_code):
-        if any(shows(failing[1], failure) for failure in failing[0].failures):
-            break
+
+def find_causes(lab, same, failing):
+    """Chase one failure at a time, until the command passes."""
+    def matching(result, failure, code):
+        """The failure in this result that is the same as the given one."""
+        if result.exit_code != code and (same is same_exit_code or not failure[1]):
+            return None  # without a message, the exit code is all we have
+        return next((f for f in result.failures if same(failure, f)), None)
 
     causes, remaining = [], by_evidence(lab.changes, failing[0].output)
     repeated = failing[0]
-    while True:
-        target = lab.run(remaining)
-        if target.passed:
-            break
+    while not (target := lab.run(remaining)).passed:
+        if any(SANDBOX_LIMIT.search(line) for line in target.output.splitlines()
+               if without_numbers(line.rstrip()) not in lab.usual):
+            raise GiveUp("limited", target)
         # Several tests may fail for different reasons. Chase one failure; the
         # others get their turn when this one is fixed. Skip those that come and go.
         repeated = repeated or lab.run(remaining, repeat=True)
-        chosen = next((f for f in target.failures if shows(repeated, f)), None)
+        if repeated.passed:
+            raise GiveUp("flaky")
+        code = target.exit_code
+        chosen = next((f for f in target.failures if matching(repeated, f, code)), None)
         if chosen is None:
-            return verdict("flaky")
+            raise Unclear
         repeated = None
 
         # A combination can fail in a new way, such as a half-finished upgrade.
         # That says nothing about our failure, so it does not count.
-        def fails(kept, repeat=False, code=target.exit_code, chosen=chosen):
-            result = lab.run(kept, repeat)
-            return result.exit_code == code and shows(result, chosen)
+        def fails(kept):
+            return matching(lab.run(kept), chosen, code) is not None
 
         # Try the top-ranked suspect alone first. Usually it is the cause.
         guess = remaining[:1]
         cause = guess if fails(guess) else ddmin(remaining, fails)
+        # Numbers may differ between equal failures, so show those of this cause.
+        causes.append(Cause(cause, matching(lab.run(cause), chosen, code) or chosen))
         # Undo this cause for good. If it still fails, there is another one.
-        before, remaining = remaining, [c for c in remaining if c not in cause]
-        after = lab.run(remaining)
+        remaining = [c for c in remaining if c not in cause]
+    return causes
 
-        # Several changes may be needed to cause a failure while undoing one is
-        # enough to fix it: a new pydantic needs a new pydantic-core, but putting
-        # the old pydantic back is a complete repair.
-        def repairs(change):
-            result = lab.run([c for c in before if c is not change])
-            if after.passed or result.passed:
-                return result.passed
-            return (result.exit_code == after.exit_code and not shows(result, chosen)
-                    and all(shows(after, failure) for failure in result.failures))
 
-        fixes = cause if len(cause) == 1 else [c for c in cause if repairs(c)]
-        causes.append(Cause(cause, in_words(*chosen), fails, fixes))
+def drop_innocent(lab, causes):
+    """Leave out changes that did not need to be undone.
 
-    # A flaky command can get this far by luck, so repeat the decisive tests.
-    confirmed = bool(causes) and lab.run(remaining, repeat=True).passed and all(
-        c.fails(c.changes, repeat=True) for c in causes)
-    return verdict("proven", causes) if confirmed else verdict("flaky")
+    While other changes are undone, an innocent one can fail: a new template with
+    the old expected output, for example. So look at everything we blame, and find
+    the smallest part of it that repairs the command.
+    """
+    blamed = [change for cause in causes for change in cause.changes]
+    repairs = smallest_repairs(lab, blamed)
+    needed = {id(change) for repair in repairs for change in repair}
+    kept = []
+    for cause in causes:
+        changes = cause.changes
+        if not any(id(c) in needed for c in changes):
+            continue
+        # Several changes may be needed to cause a failure while undoing one is enough
+        # to fix it: a new pydantic needs a new pydantic-core, but putting the old
+        # pydantic back is a complete repair. Name both, unless the other one only
+        # changed the wording of the message.
+        for change in cause.changes:
+            rest = [c for c in changes if c is not change]
+            if id(change) not in needed and any(
+                    similar(cause.failure, f) for f in lab.run(rest).failures):
+                changes = rest
+        kept.append(Cause(changes, cause.failure))
+    if not lab.fixed_by([c for cause in kept for c in cause.changes]):
+        kept = [Cause(repairs[0], causes[0].failure)]
+    for cause in kept:
+        # Several changes may each be enough by themselves.
+        mine = [[c for c in repair if c in cause.changes] for repair in repairs]
+        cause.fixes = [c for c in cause.changes if [c] in mine]
+    return kept, len(repairs[0]) == sum(len(cause.changes) for cause in kept)
+
+
+def smallest_repairs(lab, blamed):
+    """The smallest groups of changes that are enough to undo."""
+    if len(blamed) > MAX_COMBINED:  # too many combinations to try them all
+        return [ddmin(blamed, lab.fixed_by)]
+    for size in range(1, len(blamed)):
+        found = [list(group) for group in combinations(blamed, size)
+                 if lab.fixed_by(group)]
+        if found:
+            return found
+    return [blamed]
+
+
+def confirm(lab, causes):
+    """A flaky command can get this far by luck, so repeat the decisive tests."""
+    if not causes or not lab.fixed_by(
+            [c for cause in causes for c in cause.changes], repeat=True):
+        raise GiveUp("flaky")
+    for cause in causes:
+        if not lab.run(cause.changes).passed and lab.run(cause.changes, repeat=True).passed:
+            raise GiveUp("flaky")
 
 
 def current_state(store, good, bad):

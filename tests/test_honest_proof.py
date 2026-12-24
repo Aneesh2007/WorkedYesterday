@@ -1,6 +1,7 @@
 """Situations in which wy once gave an answer that was not true."""
 import os
 import shutil
+import socket
 import subprocess
 import time
 import unittest
@@ -49,9 +50,10 @@ class HonestProofTest(ProjectTest):
             self.write("rel2/conf", "evil\n")
             self.link("rel2", "live")
             shutil.rmtree(self.path("rel1"))
-        self.case("ls live/ >/dev/null; grep -q good live/conf\n", change,
-                  "file live: was a link to rel1, now a link to rel2",
-                  "file rel1/conf: deleted")
+        report = self.case("ls live/ >/dev/null; grep -q good live/conf\n", change,
+                           "file live: was a link to rel1, now a link to rel2",
+                           "file rel1/conf: deleted")
+        self.assertIn("all of these must be undone", report)
 
     def test_file_reached_through_a_link(self):
         self.write("src/helper", "ok\n")
@@ -110,6 +112,132 @@ class HonestProofTest(ProjectTest):
         report = self.fails("sh", "run.sh", deadline)
         self.assertIn("file handler: changed or added", report)
         self.assertNotIn("PROVEN CAUSE", self.prove())
+
+    # Different failures looked alike, or the same failure looked different.
+
+    def test_innocent_pair_changed_in_step(self):
+        for name in ("setting", "render", "golden"):
+            self.write(name, "1\n")
+
+        def change():
+            for name in ("setting", "render", "golden"):
+                self.write(name, "2\n")
+        self.case("ok=0; grep -q 1 setting || ok=1; cmp render golden >/dev/null || ok=1\n"
+                  "[ $ok = 0 ] || { echo Build failed; exit 1; }\n", change, "file setting: modified")
+
+    def test_two_causes_and_a_pair_that_must_match(self):
+        for name in ("color", "core", "plugin"):
+            self.write(name, "1\n")
+
+        def change():
+            for name in ("color", "core", "plugin"):
+                self.write(name, "2\n")
+        report = self.case(
+            "e=0; cmp core plugin >/dev/null || { echo Error: out of step; e=1; }\n"
+            "grep -q 1 core || { echo Error: core; e=1; }\n"
+            "grep -q 1 color || { echo Error: color; e=1; }; exit $e\n", change,
+            "file color: modified", "file core: modified", "file plugin: modified")
+        self.assertNotIn("undoing only this fixes it", report)
+
+    def test_exit_code_that_counts_the_failures(self):
+        self.write("a", "1\n")
+        self.write("b", "1\n")
+
+        def change():
+            self.write("a", "2\n")
+            self.write("b", "2\n")
+        report = self.case("n=0; grep -q 1 a || n=$((n+1)); grep -q 1 b || n=$((n+1))\n"
+                           "[ $n = 0 ] || echo $n bad; exit $n\n", change,
+                           "file a: modified", "file b: modified")
+        self.assertNotIn("together", report)
+
+    def test_message_that_also_depends_on_a_harmless_change(self):
+        self.write("conf", "good\n")
+        self.write("banner", "hello\n")
+
+        def change():
+            self.write("conf", "evil\n")
+            self.write("banner", "welcome\n")
+        self.case('grep -q good conf || { echo "Error in $(cat banner)"; exit 1; }; cat banner\n',
+                  change, "file conf: modified")
+
+    def test_message_in_random_order(self):
+        self.write("conf", "good\n")
+        for name in "abcd":
+            self.write(name, "1\n")
+
+        def change():
+            self.write("conf", "evil\n")
+            for name in "abcd":
+                self.write(name, "2\n")
+        self.case("cat a b c d; grep -q good conf || {\n"
+                  "echo Error: $(printf 'red\\nblue\\ngreen\\n' | shuf); exit 1; }\n",
+                  change, "file conf: modified")
+
+    def test_line_that_is_printed_on_success_too(self):
+        self.write("conf", "good\n")
+        report = self.case("grep -q good conf; e=$?; [ $e = 0 ] || echo Fail: conf is evil\n"
+                           "echo 'ValueError: row 3 skipped'; exit $e\n",
+                           lambda: self.write("conf", "evil\n"), "file conf: modified")
+        self.assertIn("leads to: Fail: conf is evil", report)
+
+    # The sandbox itself failed, not the command.
+
+    def test_another_exit_code_than_the_recorded_one(self):
+        self.write("cache", "off\n")
+        self.write("run.sh", "[ $(cat cache) = off ] && exit 0\n[ -e /proc/$1 ] || exit 7\nexit 1\n")
+        with subprocess.Popen(["sleep", "50"]) as real:  # cannot be seen in the sandbox
+            self.addCleanup(real.kill)
+            self.passes("sh", "run.sh", str(real.pid))
+            self.write("cache", "on\n")
+            self.fails("sh", "run.sh", str(real.pid))
+            report = self.prove()
+            real.kill()
+        self.assertIn("NOT PROVEN", report)
+        self.assertIn("exit code 7", report)
+
+    def test_failure_that_comes_from_the_missing_network(self):
+        self.write("conf", "off\n")
+        self.write("app.py", "import socket, sys\nif 'on' in open('conf').read():\n"
+                             "    socket.create_connection(('127.0.0.1', int(sys.argv[1])))\n"
+                             "    sys.exit('the row is missing')\n")
+        with socket.socket() as service:
+            service.bind(("127.0.0.1", 0))
+            service.listen(9)
+            port = str(service.getsockname()[1])
+            self.passes("python3", "app.py", port)
+            self.write("conf", "on\n")
+            self.fails("python3", "app.py", port)
+            report = self.prove()
+            self.assertIn("NOT PROVEN", report)
+            self.assertIn(f"127.0.0.1:{port}", report)
+            self.assertIn("leads to: the row is missing", self.prove("--network"))
+
+    def test_own_server_needs_no_network(self):
+        self.write("conf", "off\n")
+        self.write("app.py", "import socket\nif 'on' in open('conf').read():\n"
+                             "    s = socket.create_server(('127.0.0.1', 0))\n"
+                             "    socket.create_connection(s.getsockname())\n    1 / 0\n")
+        self.passes("python3", "app.py")
+        self.write("conf", "on\n")
+        self.fails("python3", "app.py")
+        self.assertProven(self.prove(), "file conf: modified")
+
+    def test_limit_of_the_sandbox_is_not_blamed_on_a_change(self):
+        # os.rename() of a folder that was there before does not work on an overlay.
+        self.write("dist/x", "1\n")
+        self.write("conf", "good\n")
+        self.write("extra", "off\n")
+        self.write("app.py", "import os, sys\nif 'on' in open('extra').read():\n"
+                             "    os.rename('dist', 'old'); os.rename('old', 'dist')\n"
+                             "sys.exit('good' not in open('conf').read())\n")
+        self.passes("python3", "app.py")
+        self.write("conf", "evil\n")
+        self.write("extra", "on\n")
+        self.fails("python3", "app.py")
+        report = self.prove()
+        self.assertNotIn("PROVEN CAUSE", report)
+        self.assertIn("The sandbox cannot do something", report)
 
     def test_slow_success_and_quick_failure(self):
         from wy import prove, snapshot
