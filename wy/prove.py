@@ -23,10 +23,10 @@ ERROR_TYPE = re.compile(r"((?:\w+\.)*\w*(?:Error|Exception|Exit|Interrupt))\b")
 # Errors that come from the sandbox: files on an overlay cannot do everything.
 SANDBOX_LIMIT = re.compile("Invalid cross-device link|Device or resource busy|"
                            "Value too large for defined data type|Bad owner or permissions")
-# Errors that come from being cut off.
-NO_CONNECTION = re.compile("refused|unreachable|resol(?:ve|ution)|not known|connect|getaddrinfo",
-                           re.I)
 MAX_COMBINED = 6  # changes of which we try every combination
+# Errors that may come from being cut off from a service.
+NO_CONNECTION = re.compile(r"refused|unreachable|unavailable|resol(?:ve|ution)|not known"
+                           r"|connection|(?:not|n't|to) connect|getaddrinfo", re.I)
 
 
 class ProveError(Exception):
@@ -216,8 +216,8 @@ def undo(store, change, good, bad):
     old = change.entry
     # Write to the file itself. Replacing a link by a file would be another change.
     # Keep its date, or make would take it for newer than what was built from it. But if
-    # the failing run built something, that must be built again.
-    date = None if bad.get("written") else old.get("mtime")
+    # the command builds things itself, those must be built again.
+    date = None if good.get("written") or bad.get("written") else old.get("mtime")
     return {old.get("real", change.name): [
         "file", old.get("mode", 0o644), store.object_path(change.old_hash),
         change.old_hash, date]}, {}
@@ -252,9 +252,9 @@ class Lab:
 
     def __init__(self, store, good, bad, network=False, notify=lambda text: None):
         self.bad, self.network, self.notify = bad, network, notify
-        # Services that only the failed run used, and that the sandbox cuts off.
-        self.cut_off = [] if network else sorted(
-            {*bad.get("services", [])} - {*good.get("services", [])})
+        # Without these, the command could fail in another way than it did for real.
+        self.services = [] if network else bad.get("services", [])
+        self.unknown = [name for name in self.services if name not in good.get("services", [])]
         self.key = store.box.master
         self.env = failing_env(store, bad)
         self.changes, self.undos, self.skipped = [], {}, []
@@ -342,9 +342,8 @@ def prove(lab):
     # And the failure must be the one that was recorded, not one of the sandbox's own.
     if lab.bad["exit_code"] not in [o.exit_code for o in failing]:
         return verdict("different", failing[-1])
-    if lab.cut_off:
-        return verdict("services", services=lab.cut_off)
-    services = [] if lab.network else lab.bad.get("services", [])
+    if lab.unknown:
+        return verdict("services", services=lab.unknown)
     passing = [lab.run([], repeat=True) for _ in range(2)]
     if not any(o.passed for o in passing):
         return verdict("unrestorable", passing[-1])
@@ -352,9 +351,9 @@ def prove(lab):
         return verdict("flaky")
     lab.usual.update(without_numbers(line.rstrip()) for o in passing
                      for line in o.output.splitlines())
-    # The last success used these services as well, and passes without them.
-    if services and any(NO_CONNECTION.search(line) for line in unusual(lab, failing[0])):
-        return verdict("services", services=services)
+    # The last success used the other services too, and passes without them.
+    if lab.services and any(map(NO_CONNECTION.search, unusual(lab, failing[0]))):
+        return verdict("services", services=lab.services)
 
     # How can we recognise a failure? Use the strictest way in which identical runs agree.
     for same in (same_message, same_type, same_test, same_exit_code):
@@ -362,7 +361,8 @@ def prove(lab):
             causes = find_causes(lab, same, failing)
             causes, all_needed = drop_innocent(lab, causes)
             confirm(lab, causes)
-            return verdict("proven", causes=causes, all_needed=all_needed)
+            return verdict("proven", causes=causes, all_needed=all_needed,
+                           services=lab.services)
         except Unclear:
             continue
         except GiveUp as reason:

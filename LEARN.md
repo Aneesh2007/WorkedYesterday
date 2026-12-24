@@ -317,9 +317,9 @@ An experiment is only worth something if "undone" is what really was there befor
 - A file reached through a symbolic link is put back where it really is. We once
   replaced the link by a file, which was a new change that nobody had made.
 - A restored file gets its old date. `make` compares dates, so with a new one it
-  would rebuild things that it left alone before. There is one exception. If the failing
-  run built something, such as a program from your broken source, the restored source
-  must look *newer* than that, or `make` keeps the broken program. We first gave every file
+  would rebuild things that it left alone before. There is one exception. If the command
+  itself builds something, such as a program from your source, the restored source must
+  look *newer* than that, or `make` keeps the broken program. We first gave every file
   its old date, and that made the most ordinary `make` project impossible to prove.
 - If a folder was replaced by something else, an empty folder is not the old one. When we
   don't have the contents, we say that we can't undo it.
@@ -573,8 +573,11 @@ the cause is something we did not undo, and we say so.
 
 The failure must also be *yours*. A sandbox can break a command by itself. If the exit
 code differs from the recorded one, or the failed run talked to a service that the
-sandbox cuts off, `wy` stops and says so. It also stops at errors that only an overlay
-gives, such as "Invalid cross-device link" when a folder is renamed.
+sandbox cuts off, `wy` stops and says so. The exception is a service that the last success
+used as well, if the command also passes without it. Then `wy` goes on, unless the error
+looks like a lost connection, and asks you to check that the error is the one you saw. It
+also stops at errors that only an overlay gives, such as "Invalid cross-device link" when
+a folder is renamed.
 
 **2. The same failure, not just any failure.** Say `front 2.0` needs `core 2.0`.
 Undo only `core` and the program breaks with a *new* error, "mismatch". If we
@@ -600,8 +603,8 @@ Both are fine, but while `wy` tests other things it undoes only one of them, and
 fails. If the message looks like the real one, such as "Build failed", an innocent file
 is blamed. So at the end `drop_innocent` takes everything it was about to blame and
 looks for the smallest part that repairs the command. It tries every combination of up
-to 6 changes. What isn't needed for the repair is not called a cause. If it changes *how*
-the command fails, it is mentioned on its own line.
+to 6 changes. What isn't needed for the repair is not called a cause. If the search found
+it together with the cause, it is mentioned on its own line.
 
 **5. Confirmation.** A flaky command can pass the checks by luck, so the deciding
 tests run once more at the end. This makes a wrong answer less likely, not
@@ -707,7 +710,7 @@ undoing each member alone. Only what needs undoing is called the cause:
 ```
 PROVEN CAUSE
   package pydantic: 1.10.21 -> 2.10.0   <- undoing only this fixes it
-These change how it fails, but need not be undone:
+Found along with it, but need not be undone:
   package pydantic-core: installed 2.27.0
   package annotated-types: installed 0.8.0
 ```

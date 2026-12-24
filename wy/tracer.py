@@ -26,7 +26,7 @@ PROBE_CALLS = {"stat", "lstat", "newfstatat", "statx",
 LIST_CALLS = {"getdents", "getdents64"}
 MAKE_CALLS = {"mkdir", "mkdirat", "symlink", "symlinkat", "link", "linkat"}
 TRACED = sorted(OPEN_CALLS | EXEC_CALLS | FORK_CALLS | RENAME_CALLS | PROBE_CALLS
-                | LIST_CALLS | MAKE_CALLS | {"chdir", "fchdir", "socket", "connect", "bind"})
+                | LIST_CALLS | MAKE_CALLS | {"chdir", "fchdir", "connect", "bind"})
 
 # Services that programs contact by themselves: name lookups and the system log.
 SYSTEM_SERVICES = re.compile(r"(/var)?/run/(nscd|systemd|dbus)/|/dev/log$")
@@ -171,7 +171,7 @@ def outside(contacted, opened):
 
 def parse(lines, start_dir):
     trace = Trace()
-    cwd, contacted, opened_ports, datagram = {}, set(), set(), set()
+    cwd, contacted, opened_ports = {}, set(), set()
 
     for pid, text, pending in complete_calls(lines):
         if pid not in cwd:
@@ -186,16 +186,8 @@ def parse(lines, start_dir):
         name, args, result, opened, error = match.groups()
         ok = result != "?" and not result.startswith("-")
 
-        if name == "socket":
-            if "SOCK_DGRAM" in args:
-                datagram.add(opened)
-            continue
         if name in ("connect", "bind"):
             where = address(args, cwd[pid])
-            handle = DIRFD.match(args)
-            if name == "connect" and handle and handle[2] in datagram and (
-                    where and where[0] not in "/@" and not where.endswith(":53")):
-                continue  # sends nothing yet; often a trick to learn our own address
             # A connection that must not block is still "in progress" at this point.
             if where and (ok or error == "EINPROGRESS"):
                 (contacted if name == "connect" else opened_ports).add(where)

@@ -166,7 +166,7 @@ def explain(store, verdict, network, secrets):
         say(f"\n[wy] PROVEN CAUSE{many}{together}")
         for change in cause.changes + cause.others:
             if cause.others and change is cause.others[0]:
-                say("     These change how it fails, but need not be undone:")
+                say("     Found along with it, but need not be undone:")
             enough = "" if not cause.others + cause.changes[1:] or change not in cause.fixes else (
                 "   <- undoing only this fixes it" if len(verdict.causes) == 1 else
                 "   <- undoing only this is enough for this cause")
@@ -181,6 +181,10 @@ def explain(store, verdict, network, secrets):
             "command pass.")
         if verdict.all_needed and count > 1:
             say("     Every one of them is needed: all of these must be undone.")
+        if verdict.services:
+            say(f"\n     Check that you saw this error too. The sandbox cut the command off from\n"
+                f"     {redact.text(', '.join(verdict.services[:3]))}, which it used when it failed."
+                "\n     If you saw another error, try: wy prove --network")
 
 
 def log():

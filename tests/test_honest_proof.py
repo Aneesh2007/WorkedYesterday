@@ -98,6 +98,21 @@ class HonestProofTest(ProjectTest):
         self.write("source", "good\n")
         self.case("[ made -nt source ] || cp source made; grep -q good made\n",
                   lambda: self.write("source", "evil\n"), "file source: modified")
+        self.fails("sh", "run.sh")  # this time there is nothing to build
+        self.assertProven(self.prove(), "file source: modified")
+
+    def test_innocent_question_to_the_network(self):
+        # Asking for our own address sends nothing, but fails without a network.
+        self.write("conf", "good\n")
+        self.write("app.py", "import sys\nsys.exit('good' not in open('conf').read())\n")
+        self.passes("python3", "app.py")
+        self.write("conf", "evil\n")
+        self.write("app.py", "import socket, sys\ns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+                             "s.connect(('127.0.0.2', 80))\n"
+                             "sys.exit('good' not in open('conf').read())\n")
+        self.fails("python3", "app.py")
+        self.assertNotIn("PROVEN CAUSE", self.prove())
+        self.assertProven(self.prove("--network"), "file conf: modified")
 
     # A file was called new although it had been there all along.
 
@@ -259,6 +274,9 @@ class HonestProofTest(ProjectTest):
             answer[0] = b"evil"  # the true cause
             self.fails("python3", "app.py", port)
             report = self.prove()
+            self.write("app.py", text.replace("    sys.exit(0)", "    sys.exit('try later')"))
+            self.fails("python3", "app.py", port)
+            self.assertIn("Check that you saw this error too", self.prove())
             service.shutdown(socket.SHUT_RDWR)
         self.assertNotIn("PROVEN CAUSE", report)
         self.assertIn(f"127.0.0.1:{port}", report)
