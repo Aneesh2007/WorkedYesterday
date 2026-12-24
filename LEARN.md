@@ -640,15 +640,15 @@ hidden among 3 to 40 harmless changes:
 | Cause | Projects | Top guess right | Proven exactly | Test runs (median) |
 |---|---|---|---|---|
 | Package upgrade | 10 | 1 | 10 | 8 |
-| Config edit | 10 | 0 | 10 | 13 |
+| Config edit | 10 | 0 | 10 | 13.5 |
 | Environment variable | 8 | 0 | 8 | 8 |
 | New file hides a module | 6 | 0 | 6 | 8 |
-| Two packages out of step | 6 | 2 | 6 | 31.5 |
-| Config and variable together | 5 | 0 | 5 | 36 |
-| Two separate causes | 5 | 0 | 5 | 18 |
+| Two packages out of step | 6 | 2 | 6 | 32 |
+| Config and variable together | 5 | 0 | 5 | 35 |
+| Two separate causes | 5 | 0 | 5 | 21 |
 | **All** | **50** | **3** | **50** | **11.5** |
 
-Median time to a proof was 1.4 seconds. With two or more changes the minimum is 8: four
+Median time to a proof was 2.5 seconds, with six projects at a time. With two or more changes the minimum is 8: four
 controls, one search test, one check that nothing else is wrong and two
 confirmations.
 
@@ -791,10 +791,10 @@ slower because it also saves the packages.
 
 | Command | Normal | First time | Later | Added later |
 |---|---|---|---|---|
-| Python importing many modules | 132 | 614 | 496 | 368 |
-| Starting 200 small processes | 135 | 631 | 635 | 503 |
-| Pure computation | 510 | 899 | 847 | 337 |
-| `pip list` (loads a large package) | 247 | 1113 | 968 | 723 |
+| Python importing many modules | 67 | 279 | 257 | 190 |
+| Starting 200 small processes | 76 | 319 | 314 | 238 |
+| Pure computation | 255 | 385 | 367 | 112 |
+| `pip list` (loads a large package) | 132 | 513 | 401 | 269 |
 
 ## Questions an interviewer may ask
 
