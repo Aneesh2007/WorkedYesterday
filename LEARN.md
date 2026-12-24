@@ -475,9 +475,12 @@ malicious program: a command can still read your files and use hardware in `/dev
 - On Ubuntu 22.04 every sandbox test failed. We ran the `mount` program with
   `ro=recursive`, an option its older version lacks. Imitating that version made
   exactly 16 tests fail. Now `wy` calls the kernel directly, so it doesn't matter
-  which `mount` is installed. An unmodified 22.04 has a second problem: its kernel
-  (5.15) can't mark a replaced folder in a memory overlay. That needs Linux 6.6,
+  which `mount` is installed. A 22.04 with its first kernel (5.15) has a second
+  problem: it can't mark a replaced folder in a memory overlay. That needs Linux 6.6,
   so `wy` checks first and says so, rather than giving a wrong answer.
+- For a while the README said "Ubuntu 22.04 is not supported". That named the wrong
+  thing. The tests pass on GitHub's 22.04 machine, because it runs kernel 6.8. A
+  requirement should name what the program really needs. Here that is the kernel.
 - WSL mounts `/tmp/.X11-unix` inside `/tmp`, and the kernel refuses to overlay a
   folder that contains another mount. We overlay each subfolder instead.
 - `/tmp` is shared. Another program deleted a folder between our listing it and
@@ -646,8 +649,7 @@ explain the failure you get.
 - **Undo personal keys outside the project**, such as `~/.ssh/id_rsa`. It never copies them.
 - **See outside your machine.** Remote APIs and databases are invisible.
 - **Notice a different command.** `pytest` and `pytest -v` have separate histories.
-- **Run on older systems.** It needs Linux 6.6 or newer: Ubuntu 24.04, Debian 13 or an
-  up-to-date WSL 2.
+- **Prove anything on an older kernel.** That needs Linux 6.6 or newer (`uname -r`).
 
 ## How much `wy run` slows a command down
 

@@ -30,8 +30,9 @@ $ wy prove
 
 This is a prototype. It needs:
 
-- **Ubuntu 24.04 or newer**, or another Linux with kernel 6.6 or newer, such as
-  Debian 13 or an up-to-date WSL 2. Ubuntu 22.04 is not supported.
+- **Linux with kernel 6.6 or newer** for `wy prove`. Check yours with `uname -r`. Ubuntu
+  24.04, Debian 13 and an up-to-date WSL 2 have one. Ubuntu 22.04 works with its newer
+  6.8 kernel, but not with the 5.15 kernel it first shipped with.
 - Python 3.9 or newer, `strace` and OpenSSL 3.
 - Permission to create user namespaces. Ubuntu blocks this by default, and `wy`
   shows the command that allows it.

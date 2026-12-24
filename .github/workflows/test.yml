@@ -5,17 +5,13 @@ permissions:
 jobs:
   test:
     runs-on: ${{ matrix.os }}
-    # Ubuntu 22.04 is not supported yet. Show the result without failing the build.
-    continue-on-error: ${{ matrix.os == 'ubuntu-22.04' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04]
+        # What counts is the kernel: 6.6 or newer. Both have one; see `uname -r` below.
+        os: [ubuntu-22.04, ubuntu-24.04]
         python: ["3.9", "3.13"]
-        include:
-          - os: ubuntu-22.04
-            python: "3.9"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
