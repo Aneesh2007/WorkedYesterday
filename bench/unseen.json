@@ -1,0 +1,670 @@
+[
+  {
+    "name": "passlib-bcrypt5",
+    "source": "https://github.com/pypiserver/pypiserver/issues/668",
+    "says": "With bcrypt 5.0.0 installed, passlib 1.7.4 fails while testing its bcrypt backend, because bcrypt now rejects secrets above 72 bytes with a ValueError instead of cutting them.",
+    "old": [
+      "bcrypt==4.3.0",
+      "dnspython==2.6.1",
+      "email-validator==2.1.1",
+      "idna==3.7",
+      "iniconfig==2.0.0",
+      "packaging==24.1",
+      "passlib==1.7.4",
+      "pluggy==1.5.0",
+      "pytest==8.3.3"
+    ],
+    "new": [
+      "bcrypt==5.0.0",
+      "dnspython==2.8.0",
+      "email-validator==2.3.0",
+      "idna==3.10",
+      "iniconfig==2.1.0",
+      "packaging==25.0",
+      "passlib==1.7.4",
+      "pluggy==1.6.0",
+      "pygments==2.19.2",
+      "pytest==8.4.1"
+    ],
+    "test": "from email_validator import validate_email\nfrom passlib.context import CryptContext\n\npasswords = CryptContext(schemes=[\"bcrypt\"], bcrypt__rounds=4)\n\n\ndef register(email, password):\n    address = validate_email(email, check_deliverability=False).normalized\n    return {\"email\": address, \"password\": passwords.hash(password)}\n\n\ndef test_register_then_log_in():\n    user = register(\"Ada@Example.com\", \"correct horse\")\n    assert user[\"email\"] == \"Ada@example.com\"\n    assert passwords.verify(\"correct horse\", user[\"password\"])\n    assert not passwords.verify(\"wrong\", user[\"password\"])\n",
+    "cause": [
+      "bcrypt"
+    ],
+    "fix": [
+      [
+        "bcrypt"
+      ]
+    ],
+    "pair": false,
+    "error": "ValueError: password cannot be longer than 72 bytes, truncate manually if necessary (e.g. my_password[:72])",
+    "kind": "transitive dependency, new error on old input"
+  },
+  {
+    "name": "docker-requests-232",
+    "source": "https://github.com/docker/docker-py/issues/3256",
+    "says": "Since requests 2.32.0 the Docker client library fails with 'Not supported URL scheme http+docker'; going back to requests 2.31.0 cures it.",
+    "old": [
+      "certifi==2024.2.2",
+      "charset-normalizer==3.3.2",
+      "docker==7.0.0",
+      "idna==3.6",
+      "iniconfig==2.0.0",
+      "packaging==24.1",
+      "pluggy==1.5.0",
+      "pytest==8.3.3",
+      "requests==2.31.0",
+      "urllib3==2.2.1"
+    ],
+    "new": [
+      "certifi==2024.8.30",
+      "charset-normalizer==3.4.0",
+      "docker==7.0.0",
+      "idna==3.10",
+      "iniconfig==2.1.0",
+      "packaging==25.0",
+      "pluggy==1.6.0",
+      "pygments==2.19.2",
+      "pytest==8.4.1",
+      "requests==2.32.3",
+      "urllib3==2.2.3"
+    ],
+    "test": "import docker\nfrom requests.exceptions import ConnectionError\n\n\ndef engine_status(socket):\n    client = docker.APIClient(base_url=f\"unix://{socket}\", version=\"1.41\")\n    try:\n        return \"running\" if client.ping() else \"unhealthy\"\n    except ConnectionError:\n        return \"stopped\"\n\n\ndef test_engine_that_is_not_running(tmp_path):\n    assert engine_status(tmp_path / \"docker.sock\") == \"stopped\"\n",
+    "cause": [
+      "requests"
+    ],
+    "fix": [
+      [
+        "requests"
+      ]
+    ],
+    "pair": false,
+    "error": "requests.exceptions.InvalidURL: Not supported URL scheme http+docker",
+    "kind": "transitive dependency, custom URL scheme no longer accepted"
+  },
+  {
+    "name": "fs-setuptools82",
+    "source": "https://github.com/openedx/openedx-platform/issues/38068",
+    "says": "setuptools 82.0.0 no longer ships pkg_resources, so importing the fs package raises ModuleNotFoundError and setuptools had to be held below 82.",
+    "old": [
+      "appdirs==1.4.4",
+      "fs==2.4.16",
+      "iniconfig==2.0.0",
+      "packaging==24.1",
+      "pluggy==1.5.0",
+      "pytest==8.3.3",
+      "pyyaml==6.0.2",
+      "setuptools==81.0.0",
+      "six==1.16.0"
+    ],
+    "new": [
+      "appdirs==1.4.4",
+      "fs==2.4.16",
+      "iniconfig==2.1.0",
+      "packaging==25.0",
+      "pluggy==1.6.0",
+      "pygments==2.19.2",
+      "pytest==8.4.1",
+      "pyyaml==6.0.3",
+      "setuptools==82.0.0",
+      "six==1.17.0"
+    ],
+    "test": "import yaml\n\n\ndef load_settings(filesystem, path):\n    with filesystem.open(path) as handle:\n        return yaml.safe_load(handle)\n\n\ndef test_settings_from_memory_filesystem():\n    from fs.memoryfs import MemoryFS\n\n    with MemoryFS() as filesystem:\n        filesystem.writetext(\"settings.yml\", \"debug: true\\nworkers: 4\\n\")\n        assert load_settings(filesystem, \"settings.yml\") == {\"debug\": True, \"workers\": 4}\n",
+    "cause": [
+      "setuptools"
+    ],
+    "fix": [
+      [
+        "setuptools"
+      ]
+    ],
+    "pair": false,
+    "error": "ModuleNotFoundError: No module named 'pkg_resources'",
+    "kind": "import error in a transitive dependency"
+  },
+  {
+    "name": "babel-cldr42-space",
+    "source": "https://github.com/python-babel/babel/pull/951",
+    "says": "The move to CLDR 42 (Babel 2.12) puts a narrow no-break space instead of an ordinary space before AM/PM in English times; the project's own expected outputs were changed for it.",
+    "old": [
+      "babel==2.11.0",
+      "iniconfig==2.0.0",
+      "jinja2==3.1.3",
+      "markupsafe==3.0.1",
+      "packaging==24.1",
+      "pluggy==1.5.0",
+      "pytest==8.3.3",
+      "pytz==2023.3"
+    ],
+    "new": [
+      "babel==2.12.1",
+      "iniconfig==2.1.0",
+      "jinja2==3.1.4",
+      "markupsafe==3.0.2",
+      "packaging==25.0",
+      "pluggy==1.6.0",
+      "pygments==2.19.2",
+      "pytest==8.4.1",
+      "pytz==2024.2"
+    ],
+    "test": "import datetime\n\nfrom babel.dates import format_time\nfrom jinja2 import Environment\n\nenv = Environment()\nenv.filters[\"clock\"] = lambda value: format_time(value, format=\"short\", locale=\"en_US\")\nINVITE = env.from_string(\"{{ title }} starts at {{ start | clock }}\")\n\n\ndef test_invitation_text():\n    text = INVITE.render(title=\"Standup\", start=datetime.time(15, 30))\n    assert text == \"Standup starts at 3:30 PM\"\n",
+    "cause": [
+      "babel"
+    ],
+    "fix": [
+      [
+        "babel"
+      ]
+    ],
+    "pair": false,
+    "error": "AssertionError: assert 'Standup star... 3:30\\u202fPM' == 'Standup starts at 3:30 PM'",
+    "kind": "changed output, no exception from the library"
+  },
+  {
+    "name": "s3-default-checksum",
+    "source": "https://github.com/boto/boto3/issues/4392",
+    "says": "From version 1.36.0 the S3 client adds an additional checksum to every Put call by default.",
+    "old": [
+      "boto3==1.35.99",
+      "botocore==1.35.99",
+      "iniconfig==2.0.0",
+      "jmespath==1.0.1",
+      "packaging==24.1",
+      "pluggy==1.5.0",
+      "pytest==8.3.3",
+      "python-dateutil==2.8.2",
+      "s3transfer==0.10.4",
+      "six==1.16.0",
+      "urllib3==2.2.3"
+    ],
+    "new": [
+      "boto3==1.36.0",
+      "botocore==1.36.0",
+      "iniconfig==2.1.0",
+      "jmespath==1.0.1",
+      "packaging==25.0",
+      "pluggy==1.6.0",
+      "pygments==2.19.2",
+      "pytest==8.4.1",
+      "python-dateutil==2.9.0.post0",
+      "s3transfer==0.11.1",
+      "six==1.17.0",
+      "urllib3==2.3.0"
+    ],
+    "test": "import boto3\nfrom botocore.awsrequest import AWSResponse\n\n\nclass Raw:\n    def stream(self, *args, **kwargs):\n        return iter([b\"\"])\n\n\ndef headers_of_upload(body):\n    \"\"\"Headers that the S3-compatible store would receive.\"\"\"\n    seen = {}\n    client = boto3.client(\n        \"s3\",\n        region_name=\"us-east-1\",\n        endpoint_url=\"http://storage.test\",\n        aws_access_key_id=\"test\",\n        aws_secret_access_key=\"test\",\n    )\n\n    def answer(request, **kwargs):\n        seen.update({name.lower(): value for name, value in request.headers.items()})\n        return AWSResponse(request.url, 200, {}, Raw())\n\n    client.meta.events.register(\"before-send.s3.PutObject\", answer)\n    client.put_object(Bucket=\"backups\", Key=\"notes.txt\", Body=body)\n    return seen\n\n\ndef test_store_gets_only_the_headers_it_knows():\n    headers = headers_of_upload(b\"hello\")\n    extra = [name for name in headers if \"checksum\" in name]\n    assert extra == []\n",
+    "cause": [
+      "botocore"
+    ],
+    "fix": [
+      [
+        "botocore",
+        "s3transfer"
+      ]
+    ],
+    "pair": false,
+    "error": "AssertionError: assert ['x-amz-check...um-algorithm'] == []",
+    "kind": "changed default, no exception from the library"
+  },
+  {
+    "name": "marshmallow4-timedelta",
+    "source": "https://marshmallow.readthedocs.io/en/latest/changelog.html",
+    "says": "In marshmallow 4.0.0 the TimeDelta field keeps the fraction of a float when loading, where 3.x cut it off (12.9 used to give 12 seconds).",
+    "old": [
+      "iniconfig==2.0.0",
+      "marshmallow==3.26.1",
+      "packaging==24.1",
+      "pluggy==1.5.0",
+      "pytest==8.3.3",
+      "python-dateutil==2.8.2",
+      "python-dotenv==1.0.1",
+      "six==1.16.0"
+    ],
+    "new": [
+      "iniconfig==2.1.0",
+      "marshmallow==4.0.0",
+      "packaging==25.0",
+      "pluggy==1.6.0",
+      "pygments==2.19.2",
+      "pytest==8.4.1",
+      "python-dateutil==2.9.0.post0",
+      "python-dotenv==1.1.0",
+      "six==1.17.0"
+    ],
+    "test": "import io\n\nfrom dateutil.parser import isoparse\nfrom dotenv import dotenv_values\nfrom marshmallow import Schema, fields\n\n\nclass JobSchema(Schema):\n    timeout = fields.TimeDelta()\n\n\ndef finish_time(settings, start):\n    job = JobSchema().load({\"timeout\": float(settings[\"TIMEOUT\"])})\n    return isoparse(start) + job[\"timeout\"]\n\n\ndef test_timeout_is_counted_in_whole_seconds():\n    settings = dotenv_values(stream=io.StringIO(\"TIMEOUT=12.9\\n\"))\n    end = finish_time(settings, \"2024-05-01T10:00:00\")\n    assert end.isoformat() == \"2024-05-01T10:00:12\"\n",
+    "cause": [
+      "marshmallow"
+    ],
+    "fix": [
+      [
+        "marshmallow"
+      ]
+    ],
+    "pair": false,
+    "error": "AssertionError: assert '2024-05-01T10:00:12.900000' == '2024-05-01T10:00:12'",
+    "kind": "changed behaviour, no exception from the library"
+  },
+  {
+    "name": "django5-use-tz",
+    "source": "https://docs.djangoproject.com/en/5.0/releases/5.0/",
+    "says": "Django 5.0 changes the default of USE_TZ from False to True, so current times become timezone-aware unless the setting is given.",
+    "old": [
+      "asgiref==3.7.2",
+      "django==4.2.16",
+      "iniconfig==2.0.0",
+      "packaging==24.1",
+      "pluggy==1.5.0",
+      "pytest==8.3.3",
+      "python-dateutil==2.8.2",
+      "six==1.16.0",
+      "sqlparse==0.4.4"
+    ],
+    "new": [
+      "asgiref==3.8.1",
+      "django==5.0.9",
+      "iniconfig==2.1.0",
+      "packaging==25.0",
+      "pluggy==1.6.0",
+      "pygments==2.19.2",
+      "pytest==8.4.1",
+      "python-dateutil==2.9.0.post0",
+      "six==1.17.0",
+      "sqlparse==0.5.1"
+    ],
+    "test": "import django\nfrom dateutil.relativedelta import relativedelta\nfrom dateutil.parser import parse\nfrom django.conf import settings\nfrom django.utils import timezone\n\nsettings.configure(SECRET_KEY=\"test\", INSTALLED_APPS=[])\ndjango.setup()\n\n\ndef is_expired(created, months):\n    return parse(created) + relativedelta(months=months) < timezone.now()\n\n\ndef test_old_licence_is_expired():\n    assert is_expired(\"2020-01-31 09:00\", months=1)\n",
+    "cause": [
+      "django"
+    ],
+    "fix": [
+      [
+        "django"
+      ]
+    ],
+    "pair": false,
+    "error": "TypeError: can't compare offset-naive and offset-aware datetimes",
+    "kind": "changed default setting"
+  },
+  {
+    "name": "pyjwt2-returns-str",
+    "source": "https://pyjwt.readthedocs.io/en/stable/changelog.html",
+    "says": "PyJWT 2.0.0 returns encoded tokens as text instead of bytes.",
+    "old": [
+      "certifi==2024.2.2",
+      "charset-normalizer==3.3.2",
+      "idna==3.6",
+      "iniconfig==2.0.0",
+      "packaging==24.1",
+      "pluggy==1.5.0",
+      "pyjwt==1.7.1",
+      "pytest==8.3.3",
+      "python-dateutil==2.8.2",
+      "requests==2.31.0",
+      "six==1.16.0",
+      "urllib3==2.2.1"
+    ],
+    "new": [
+      "certifi==2024.2.2",
+      "charset-normalizer==3.3.2",
+      "idna==3.10",
+      "iniconfig==2.1.0",
+      "packaging==25.0",
+      "pluggy==1.6.0",
+      "pygments==2.19.2",
+      "pyjwt==2.8.0",
+      "pytest==8.4.1",
+      "python-dateutil==2.9.0.post0",
+      "requests==2.32.3",
+      "six==1.17.0",
+      "urllib3==2.2.1"
+    ],
+    "test": "import jwt\nimport requests\nfrom dateutil.parser import isoparse\n\nKEY = \"0123456789abcdef0123456789abcdef\"\n\n\ndef signed_request(url, user, expires):\n    claims = {\"user\": user, \"exp\": isoparse(expires)}\n    token = jwt.encode(claims, KEY, algorithm=\"HS256\")\n    headers = {\"Authorization\": \"Bearer \" + token.decode(\"ascii\")}\n    return requests.Request(\"GET\", url, headers=headers).prepare()\n\n\ndef test_request_carries_the_token():\n    request = signed_request(\"https://api.test/me\", \"ada\", \"2100-01-01T00:00:00Z\")\n    scheme, token = request.headers[\"Authorization\"].split()\n    assert scheme == \"Bearer\"\n    assert jwt.decode(token, KEY, algorithms=[\"HS256\"])[\"user\"] == \"ada\"\n",
+    "cause": [
+      "pyjwt"
+    ],
+    "fix": [
+      [
+        "pyjwt"
+      ]
+    ],
+    "pair": false,
+    "error": "AttributeError: 'str' object has no attribute 'decode'. Did you mean: 'encode'?",
+    "kind": "changed return type"
+  },
+  {
+    "name": "moto5-mock-s3",
+    "source": "https://github.com/getmoto/moto/blob/master/CHANGELOG.md",
+    "says": "moto 5.0.0 replaces all the per-service decorators, such as mock_s3, by a single mock_aws.",
+    "old": [
+      "boto3==1.35.99",
+      "botocore==1.35.99",
+      "certifi==2024.2.2",
+      "cffi==1.17.1",
+      "charset-normalizer==3.4.0",
+      "cryptography==43.0.3",
+      "idna==3.6",
+      "iniconfig==2.0.0",
+      "jinja2==3.1.4",
+      "jmespath==1.0.1",
+      "markupsafe==3.0.2",
+      "moto==4.2.14",
+      "packaging==24.1",
+      "pluggy==1.5.0",
+      "pycparser==2.22",
+      "pytest==8.3.3",
+      "python-dateutil==2.9.0.post0",
+      "pyyaml==6.0.2",
+      "requests==2.31.0",
+      "responses==0.25.0",
+      "s3transfer==0.10.4",
+      "six==1.17.0",
+      "urllib3==2.2.3",
+      "werkzeug==3.0.6",
+      "xmltodict==0.13.0"
+    ],
+    "new": [
+      "boto3==1.35.99",
+      "botocore==1.35.99",
+      "certifi==2024.8.30",
+      "cffi==1.17.1",
+      "charset-normalizer==3.4.0",
+      "cryptography==43.0.3",
+      "idna==3.10",
+      "iniconfig==2.1.0",
+      "jinja2==3.1.4",
+      "jmespath==1.0.1",
+      "markupsafe==3.0.2",
+      "moto==5.0.16",
+      "packaging==25.0",
+      "pluggy==1.6.0",
+      "pycparser==2.22",
+      "pygments==2.19.2",
+      "pytest==8.4.1",
+      "python-dateutil==2.9.0.post0",
+      "pyyaml==6.0.2",
+      "requests==2.32.3",
+      "responses==0.25.3",
+      "s3transfer==0.10.4",
+      "six==1.17.0",
+      "urllib3==2.2.3",
+      "werkzeug==3.0.6",
+      "xmltodict==0.14.2"
+    ],
+    "test": "import boto3\nfrom moto import mock_s3\n\n\ndef upload(bucket, key, text):\n    client = boto3.client(\"s3\", region_name=\"us-east-1\", aws_access_key_id=\"test\", aws_secret_access_key=\"test\")\n    client.create_bucket(Bucket=bucket)\n    client.put_object(Bucket=bucket, Key=key, Body=text.encode())\n    return [item[\"Key\"] for item in client.list_objects_v2(Bucket=bucket)[\"Contents\"]]\n\n\n@mock_s3\ndef test_upload_is_listed():\n    assert upload(\"reports\", \"2024/may.txt\", \"ok\") == [\"2024/may.txt\"]\n",
+    "cause": [
+      "moto"
+    ],
+    "fix": [
+      [
+        "moto"
+      ]
+    ],
+    "pair": false,
+    "error": "ImportError: cannot import name 'mock_s3' from 'moto' (.../venv/lib/python3.13/site-packages/moto/__init__.py). Did you mean: 'mock_aws'?",
+    "kind": "import error, removed function"
+  },
+  {
+    "name": "pytest8-lazy-fixture",
+    "source": "https://github.com/TvoroG/pytest-lazy-fixture/issues/65",
+    "says": "pytest-lazy-fixture stops working with pytest 8.0.0 because the internal CallSpec2 object lost its funcargs attribute.",
+    "old": [
+      "iniconfig==2.0.0",
+      "packaging==24.1",
+      "pluggy==1.5.0",
+      "pygments==2.18.0",
+      "pytest-lazy-fixture==0.6.3",
+      "pytest==7.4.4",
+      "tomlkit==0.12.5"
+    ],
+    "new": [
+      "iniconfig==2.1.0",
+      "packaging==25.0",
+      "pluggy==1.6.0",
+      "pygments==2.19.2",
+      "pytest-lazy-fixture==0.6.3",
+      "pytest==8.4.1",
+      "tomlkit==0.13.2"
+    ],
+    "test": "import pytest\nimport tomlkit\n\n\n@pytest.fixture\ndef empty():\n    return tomlkit.document()\n\n\n@pytest.fixture\ndef filled():\n    return tomlkit.parse(\"name = 'demo'\\n\")\n\n\n@pytest.mark.parametrize(\n    \"document, expected\",\n    [\n        (pytest.lazy_fixture(\"empty\"), \"\"),\n        (pytest.lazy_fixture(\"filled\"), \"name = 'demo'\\n\"),\n    ],\n)\ndef test_dump(document, expected):\n    assert tomlkit.dumps(document) == expected\n",
+    "cause": [
+      "pytest"
+    ],
+    "fix": [
+      [
+        "pytest"
+      ]
+    ],
+    "pair": false,
+    "error": "AttributeError: 'CallSpec2' object has no attribute 'funcargs'",
+    "kind": "plugin broken by its host"
+  },
+  {
+    "name": "pytest-asyncio-event-loop",
+    "source": "https://pytest-asyncio.readthedocs.io/en/latest/reference/changelog.html",
+    "says": "pytest-asyncio 1.0.0 removes the deprecated event_loop fixture.",
+    "old": [
+      "aiofiles==23.2.1",
+      "iniconfig==2.0.0",
+      "packaging==24.1",
+      "pluggy==1.5.0",
+      "pytest-asyncio==0.26.0",
+      "pytest==8.3.3"
+    ],
+    "new": [
+      "aiofiles==24.1.0",
+      "iniconfig==2.1.0",
+      "packaging==25.0",
+      "pluggy==1.6.0",
+      "pygments==2.19.2",
+      "pytest-asyncio==1.0.0",
+      "pytest==8.4.1"
+    ],
+    "test": "import aiofiles\n\n\nasync def save(path, text):\n    async with aiofiles.open(path, \"w\") as handle:\n        await handle.write(text)\n\n\ndef test_save(event_loop, tmp_path):\n    target = tmp_path / \"note.txt\"\n    event_loop.run_until_complete(save(target, \"hello\"))\n    assert target.read_text() == \"hello\"\n",
+    "cause": [
+      "pytest-asyncio"
+    ],
+    "fix": [
+      [
+        "pytest-asyncio"
+      ]
+    ],
+    "pair": false,
+    "error": "fixture 'event_loop' not found",
+    "kind": "plugin, removed fixture"
+  },
+  {
+    "name": "flake8-pycodestyle-e721",
+    "source": "https://pycodestyle.pycqa.org/en/latest/developer.html",
+    "says": "pycodestyle 2.11.0 changes check E721 so that only isinstance(x, t) or 'type(x) is t' are accepted; flake8 6.1.0 is the release that moves to pycodestyle 2.11.",
+    "old": [
+      "flake8==6.0.0",
+      "iniconfig==2.0.0",
+      "mccabe==0.7.0",
+      "packaging==24.1",
+      "pluggy==1.5.0",
+      "pycodestyle==2.10.0",
+      "pyflakes==3.0.1",
+      "pytest==8.3.3"
+    ],
+    "new": [
+      "flake8==6.1.0",
+      "iniconfig==2.1.0",
+      "mccabe==0.7.0",
+      "packaging==25.0",
+      "pluggy==1.6.0",
+      "pycodestyle==2.11.0",
+      "pyflakes==3.1.0",
+      "pygments==2.19.2",
+      "pytest==8.4.1"
+    ],
+    "test": "from flake8.api import legacy\n\nSOURCE = \"\"\"\\\ndef describe(value):\n    if type(value) == dict:\n        return \"mapping\"\n    return \"other\"\n\"\"\"\n\n\ndef test_generated_code_is_clean(tmp_path):\n    path = tmp_path / \"generated.py\"\n    path.write_text(SOURCE)\n    report = legacy.get_style_guide(max_line_length=100).check_files([str(path)])\n    assert report.total_errors == 0\n",
+    "cause": [
+      "flake8",
+      "pycodestyle"
+    ],
+    "fix": [
+      [
+        "flake8",
+        "pycodestyle"
+      ]
+    ],
+    "pair": true,
+    "error": "assert 1 == 0",
+    "kind": "pinned pair, new finding, test's own assertion fails"
+  },
+  {
+    "name": "pylint3-astroid3-doc",
+    "source": "https://github.com/pylint-dev/astroid/blob/main/ChangeLog",
+    "says": "astroid 3.0.0 removes the deprecated doc attribute of Module, ClassDef and FunctionDef nodes, and the TryExcept nodes; pylint 3.0.0 is the release that requires astroid 3.0.0.",
+    "old": [
+      "astroid==2.15.8",
+      "dill==0.3.8",
+      "iniconfig==2.0.0",
+      "isort==5.12.0",
+      "lazy-object-proxy==1.11.0",
+      "mccabe==0.7.0",
+      "packaging==24.1",
+      "platformdirs==4.2.2",
+      "pluggy==1.5.0",
+      "pylint==2.17.7",
+      "pytest==8.3.3",
+      "tomlkit==0.12.5",
+      "wrapt==1.17.0"
+    ],
+    "new": [
+      "astroid==3.0.0",
+      "dill==0.3.9",
+      "iniconfig==2.1.0",
+      "isort==5.13.2",
+      "lazy-object-proxy==1.12.0",
+      "mccabe==0.7.0",
+      "packaging==25.0",
+      "platformdirs==4.3.6",
+      "pluggy==1.6.0",
+      "pygments==2.19.2",
+      "pylint==3.0.0",
+      "pytest==8.4.1",
+      "tomlkit==0.13.2",
+      "wrapt==1.17.0"
+    ],
+    "test": "import astroid\nfrom pylint.checkers import BaseChecker\nfrom pylint.testutils import CheckerTestCase\n\n\nclass DocstringStyleChecker(BaseChecker):\n    name = \"docstring-style\"\n    msgs = {\"C9901\": (\"Docstring of %s should end with a period\", \"docstring-period\", \"House style.\")}\n\n    def visit_functiondef(self, node):\n        if node.doc and not node.doc.rstrip().endswith(\".\"):\n            self.add_message(\"docstring-period\", node=node, args=(node.name,))\n\n\nclass TestDocstringStyle(CheckerTestCase):\n    CHECKER_CLASS = DocstringStyleChecker\n\n    def test_missing_period_is_reported(self):\n        self.walk(astroid.parse('''\n            def good():\n                \"Return nothing.\"\n\n            def bad():\n                \"Return nothing\"\n        '''))\n        assert [message.args for message in self.linter.release_messages()] == [(\"bad\",)]\n",
+    "cause": [
+      "astroid",
+      "pylint"
+    ],
+    "fix": [
+      [
+        "astroid",
+        "pylint"
+      ]
+    ],
+    "pair": true,
+    "error": "AttributeError: 'FunctionDef' object has no attribute 'doc'",
+    "kind": "pinned pair, removed attribute"
+  },
+  {
+    "name": "pyopenssl-cryptography-small-key",
+    "source": "https://github.com/pyca/cryptography/blob/main/CHANGELOG.rst",
+    "says": "cryptography 43.0.0 refuses to generate RSA keys below 1024 bits; pyOpenSSL has to be upgraded along with it because each release supports only a range of cryptography versions.",
+    "old": [
+      "cffi==1.17.0",
+      "cryptography==37.0.4",
+      "iniconfig==2.0.0",
+      "packaging==24.1",
+      "pluggy==1.5.0",
+      "pycparser==2.21",
+      "pyopenssl==22.0.0",
+      "pytest==8.3.3",
+      "python-dateutil==2.8.2",
+      "six==1.16.0"
+    ],
+    "new": [
+      "cffi==1.17.1",
+      "cryptography==43.0.3",
+      "iniconfig==2.1.0",
+      "packaging==25.0",
+      "pluggy==1.6.0",
+      "pycparser==2.22",
+      "pygments==2.19.2",
+      "pyopenssl==24.2.1",
+      "pytest==8.4.1",
+      "python-dateutil==2.9.0.post0",
+      "six==1.17.0"
+    ],
+    "test": "from cryptography.hazmat.primitives.asymmetric import rsa\nfrom dateutil.parser import isoparse\nfrom OpenSSL import crypto\n\n\ndef self_signed(name, not_before, not_after, bits):\n    key = crypto.PKey.from_cryptography_key(rsa.generate_private_key(public_exponent=65537, key_size=bits))\n    cert = crypto.X509()\n    cert.get_subject().CN = name\n    cert.set_issuer(cert.get_subject())\n    cert.set_serial_number(1)\n    cert.set_notBefore(isoparse(not_before).strftime(\"%Y%m%d%H%M%SZ\").encode())\n    cert.set_notAfter(isoparse(not_after).strftime(\"%Y%m%d%H%M%SZ\").encode())\n    cert.set_pubkey(key)\n    cert.sign(key, \"sha256\")\n    return cert\n\n\ndef test_expired_certificate_is_noticed():\n    # a small key keeps the test fast\n    cert = self_signed(\"demo.test\", \"2001-01-01\", \"2002-01-01\", bits=512)\n    assert cert.get_subject().CN == \"demo.test\"\n    assert cert.has_expired()\n",
+    "cause": [
+      "cryptography",
+      "pyopenssl"
+    ],
+    "fix": [
+      [
+        "cryptography"
+      ]
+    ],
+    "pair": true,
+    "error": "ValueError: key_size must be at least 1024-bits.",
+    "kind": "pinned pair, stricter argument check"
+  },
+  {
+    "name": "fastapi-starlette1-templates",
+    "source": "https://github.com/Kludex/starlette/blob/1.0.0/docs/release-notes.md",
+    "says": "Starlette 1.0 removes the old TemplateResponse(name, context) call and the on_startup argument of Router; FastAPI supports Starlette 1.0 only from 0.133.0 on.",
+    "old": [
+      "annotated-doc==0.0.4",
+      "annotated-types==0.7.0",
+      "anyio==4.11.0",
+      "certifi==2025.10.5",
+      "fastapi==0.128.0",
+      "h11==0.16.0",
+      "httpcore==1.0.9",
+      "httpx==0.28.1",
+      "idna==3.10",
+      "iniconfig==2.0.0",
+      "jinja2==3.1.5",
+      "markupsafe==3.0.2",
+      "packaging==24.1",
+      "pluggy==1.5.0",
+      "pydantic-core==2.41.5",
+      "pydantic==2.12.5",
+      "pytest==8.3.3",
+      "sniffio==1.3.1",
+      "starlette==0.50.0",
+      "typing-extensions==4.15.0",
+      "typing-inspection==0.4.2"
+    ],
+    "new": [
+      "annotated-doc==0.0.4",
+      "annotated-types==0.7.0",
+      "anyio==4.12.1",
+      "certifi==2026.2.25",
+      "fastapi==0.135.1",
+      "h11==0.16.0",
+      "httpcore==1.0.9",
+      "httpx==0.28.1",
+      "idna==3.11",
+      "iniconfig==2.1.0",
+      "jinja2==3.1.6",
+      "markupsafe==3.0.3",
+      "packaging==25.0",
+      "pluggy==1.6.0",
+      "pydantic-core==2.41.5",
+      "pydantic==2.12.5",
+      "pygments==2.19.2",
+      "pytest==8.4.1",
+      "sniffio==1.3.1",
+      "starlette==1.0.0",
+      "typing-extensions==4.15.0",
+      "typing-inspection==0.4.2"
+    ],
+    "test": "import pytest\nfrom fastapi import FastAPI, Request\nfrom fastapi.templating import Jinja2Templates\nfrom fastapi.testclient import TestClient\n\n\n@pytest.fixture\ndef client(tmp_path):\n    (tmp_path / \"hello.html\").write_text(\"<p>Hello {{ name }}</p>\")\n    templates = Jinja2Templates(directory=tmp_path)\n    app = FastAPI()\n\n    @app.get(\"/hello/{name}\")\n    def hello(request: Request, name: str):\n        return templates.TemplateResponse(\"hello.html\", {\"request\": request, \"name\": name})\n\n    return TestClient(app)\n\n\ndef test_page(client):\n    assert client.get(\"/hello/Ada\").text == \"<p>Hello Ada</p>\"\n",
+    "cause": [
+      "fastapi",
+      "starlette"
+    ],
+    "fix": [
+      [
+        "starlette"
+      ]
+    ],
+    "pair": true,
+    "error": "TypeError: unhashable type: 'dict'",
+    "kind": "coupled pair, removed call signature"
+  }
+]

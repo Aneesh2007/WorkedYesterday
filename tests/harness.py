@@ -17,6 +17,8 @@ os.environ["XDG_DATA_HOME"] = DATA
 
 
 class Project:
+    patience = 60  # seconds that one wy command may take
+
     def create(self):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="wy-test-"))
         self.env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
@@ -49,7 +51,7 @@ class Project:
     def wy(self, *args, **env):
         return subprocess.run([sys.executable, os.path.join(ROOT, "bin/wy"), *args],
                               cwd=self.dir, env={**self.env, **env}, text=True,
-                              capture_output=True, timeout=60)
+                              capture_output=True, timeout=self.patience)
 
 
 class ProjectTest(Project, unittest.TestCase):
