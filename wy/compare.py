@@ -257,7 +257,7 @@ def _noticed_changes(store, good, bad, known):
             continue
         if kind.startswith("-> "):
             continue  # its target has an entry of its own
-        writes = path in own or any(os.path.dirname(p) == path for p in own)
+        writes = path in own or path in good.get("wrote_in", [])
         lost = _lost_access(access, path, "rwx" if writes else "rx")
         if lost:
             if kind == "folder":

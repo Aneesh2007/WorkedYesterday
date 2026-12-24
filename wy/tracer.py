@@ -60,6 +60,7 @@ class Trace:
     found: set = field(default_factory=set)     # looked for, and there
     listed: set = field(default_factory=set)    # folders whose names were read
     services: set = field(default_factory=set)  # connected to, and not started by itself
+    wrote_in: set = field(default_factory=set)  # folders in which something was made
 
     @property
     def modified_inputs(self):
@@ -253,4 +254,5 @@ def parse(lines, start_dir):
             if writing:
                 trace.writes.add(path)
     trace.services = outside(contacted, opened_ports)
+    trace.wrote_in = {os.path.dirname(path) for path in trace.writes}
     return trace

@@ -1,8 +1,10 @@
 """Changes to things a command notices without reading them: names and permissions."""
 import os
+import subprocess
+import sys
 import unittest
 
-from harness import ProjectTest
+from harness import ROOT, ProjectTest
 
 
 class NoticedTest(ProjectTest):
@@ -34,6 +36,26 @@ class NoticedTest(ProjectTest):
             self.write("d/new/deep/x", "bad\n")
             self.write("d/new/y", "fine\n")
         self.broken_by(change, "! grep -rq bad d", "folder d/new: added")
+
+    def test_folder_closed_in_which_only_a_temporary_file_was_made(self):
+        if os.getuid() == 0:
+            self.skipTest("root may write everywhere")
+        os.mkdir(self.path("d"))
+        self.addCleanup(os.chmod, self.path("d"), 0o755)
+        self.broken_by(lambda: os.chmod(self.path("d"), 0o555),
+                       "echo new > d/out && rm d/out", "folder d: can no longer be written")
+
+    def test_file_edited_while_the_command_runs(self):
+        self.write("conf", "good\n")
+        self.write("run.sh", "cat conf; sleep 1\n")
+        with subprocess.Popen([sys.executable, os.path.join(ROOT, "bin/wy"), "run", "sh", "run.sh"],
+                              cwd=self.dir, env=self.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as process:
+            process.stdout.readline()  # it has read conf by now
+            self.write("conf", "evil\n")
+            report = process.stderr.read()
+        self.assertIn("WARNING: conf changed while the command ran", report)
+        self.assertNotIn("WARNING", self.passes("sh", "run.sh").stderr)
 
     def test_file_gone_that_was_never_read(self):
         self.write("marker", "")

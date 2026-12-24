@@ -358,12 +358,18 @@ def take(store, argv, trace, duration, previous=None):
         "cwd": os.getcwd(),
         "exit_code": trace.exit_code,
         "services": sorted(trace.services),
+        "wrote_in": sorted(trace.wrote_in),
         "written": sorted(p for p in trace.writes if os.path.lexists(p)),
         "finished": finished,
         "duration": duration,
         "env": save_env(store),
         **describe(store, trace, previous),
     }
+    # We hash each file after the run. One that someone edited meanwhile may differ from
+    # what the command read.
+    run["unsure"] = sorted(
+        path for path, entry in run["files"].items() if entry.get("project")
+        and entry["ctime"] > finished - duration and path not in trace.writes)
     store.save_index()
     store.save_run(run)
     if len(os.listdir(os.path.join(store.dir, "runs"))) > MAX_RUNS:
@@ -389,7 +395,7 @@ def describe(store, trace, previous=None):
     versions, owners, homes = packages.scan(sorted(dirs), trace.reads)
 
     files = {}
-    for traced_path in trace.reads:
+    for traced_path in sorted(trace.reads):
         path = source_of(traced_path)
         if path is None or path in files:
             continue

@@ -57,6 +57,9 @@ def run(argv):
         say(f"\n[wy] OK. Remembered {len(current['files'])} files, "
             f"{len(current['packages'])} packages and "
             f"{len(current['env'])} environment variables.")
+        for path in current["unsure"][:3]:
+            say(f"[wy] WARNING: {redact.text(shorten(path, store.root))} changed while the "
+                "command ran,\n     so this success may belong to its older contents. Run it again.")
     elif good is None:
         say(f"\n[wy] FAILED (exit code {trace.exit_code}). This command has no recorded "
             "success yet, so there is nothing to compare with.")
@@ -218,6 +221,8 @@ def show():
 
 def main(args=None):
     args = sys.argv[1:] if args is None else args
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")  # file names can be any bytes
     try:
         if args[:1] == ["run"] and len(args) > 1:
             return run(args[2:] if args[1] == "--" and len(args) > 2 else args[1:])
