@@ -54,6 +54,19 @@ class BehaviourTest(ProjectTest):
         self.assertIn("no recorded", result.stderr)
         self.assertEqual(self.wy("run", "no-such-command").returncode, 127)
 
+    def test_help_and_version(self):
+        for option in ("--help", "-h"):
+            result = self.wy(option)
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            self.assertIn("wy prove", result.stdout)
+        result = self.wy("--version")
+        self.assertEqual(result.returncode, 0)
+        self.assertRegex(result.stdout, r"^wy \d+\.\d+\.\d+\n$")
+        for mistake in ((), ("rnu", "x"), ("prove", "--netwrok")):
+            result = self.wy(*mistake)
+            self.assertEqual((result.returncode, result.stdout), (2, ""))
+            self.assertIn("usage", result.stderr)
+
     def test_log_and_show(self):
         self.write("a.txt", "x")
         self.passes("cat", "a.txt")

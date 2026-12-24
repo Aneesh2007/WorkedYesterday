@@ -4,7 +4,7 @@ import os
 import sys
 import time
 
-from . import compare, crypto, prove, redact, sandbox, snapshot, tracer
+from . import __version__, compare, crypto, prove, redact, sandbox, snapshot, tracer
 
 USAGE = """\
 usage:
@@ -13,6 +13,7 @@ usage:
   wy log                list recorded runs
   wy show               summarise what the latest run depended on
   wy clean              forget old runs and free the space they used
+  wy --version          show the version
 """
 
 
@@ -201,6 +202,12 @@ def main(args=None):
             return show()
         if args == ["clean"]:
             return clean()
+        if args in (["--help"], ["-h"], ["help"]):
+            print(USAGE, end="")
+            return 0
+        if args == ["--version"]:
+            print("wy", __version__)
+            return 0
     except tracer.TraceError as error:
         say(f"[wy] {error}")
         return 127

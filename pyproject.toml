@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "workedyesterday"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Find out why a command that worked yesterday fails today, and prove it"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -15,3 +15,6 @@ wy = "wy.cli:main"
 
 [tool.setuptools]
 packages = ["wy"]
+
+[tool.setuptools.dynamic]
+version = {attr = "wy.__version__"}
