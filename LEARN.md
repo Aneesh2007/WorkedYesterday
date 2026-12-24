@@ -552,8 +552,8 @@ Median time to a proof was 1.4 seconds. With two or more changes the minimum is 
 controls, one search test, one check that nothing else is wrong and two
 confirmations.
 
-**Read this table with suspicion.** I wrote both the tool and the test, the
-programs are tiny, and nothing in them is flaky. It shows the search works. It
+**Read this table with suspicion.** The tool and the test were written together,
+the programs are tiny, and nothing in them is flaky. It shows the search works. It
 doesn't show the tool handles your real projects. The ranking looks especially
 bad because every harmless change is something the program really uses.
 
