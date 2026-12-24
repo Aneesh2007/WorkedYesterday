@@ -297,6 +297,29 @@ only if it changed after the last success, which we learn from its **ctime**.
 The kernel updates ctime on every change. Programs can set the better-known
 modification time (mtime) to anything, so ctime is more trustworthy.
 
+### "Changed" is not "new"
+
+For a long time `wy` called every such file "new since the last success". That was the
+worst bug our testers found. An error handler that had been there for years, and was
+only saved again yesterday, was called new. `wy prove` then "undid" it by deleting it,
+the command took another path and passed, and an innocent file was a PROVEN CAUSE.
+
+A newer ctime says the file *changed*. It doesn't say the file wasn't there. So a
+snapshot now also saves which names were in your project's folders. Only a file whose
+name was absent is new. About the others `wy` says what it knows: "changed or added since
+the last success, which did not read it", and that it can't undo this.
+
+### Undoing must bring back the past, all of it
+
+An experiment is only worth something if "undone" is what really was there before:
+
+- A file reached through a symbolic link is put back where it really is. We once
+  replaced the link by a file, which was a new change that nobody had made.
+- A restored file gets its old date. `make` compares dates, so with a new one it
+  would rebuild things that it left alone before.
+- If a folder was replaced by something else, an empty folder is not the old one. When we
+  don't have the contents, we say that we can't undo it.
+
 ### Ranking is a guess
 
 Each change gets a score. A package the command loads scores 92 to 100. A variable
@@ -318,6 +341,10 @@ library.
 
 **Try it.** Make a script `t.sh`, run it with `wy run ./t.sh`, then try `chmod -x t.sh`
 and `chmod g+w t.sh` in turn. Predict what `wy` says each time.
+
+Next, create `old.sh` with `exit 1` in it, and a `run.sh` that runs `. ./old.sh` only if
+the variable `MODE` is `bad`. Record a success, add a comment to `old.sh`, and run it with
+`MODE=bad wy run sh run.sh`. What does `wy` say about `old.sh`, and what does it prove?
 
 Then look at `_file_change`, where a changed file outside the project scores 50.
 Think of a real failure where that is too low, and one where it is too high.
@@ -694,6 +721,10 @@ explain the failure you get.
 ## What the tool cannot do yet
 
 - **Undo system files, very large files or a new Python version.** It says so.
+- **Undo a change to a file that only the failing run read**, unless the file is new. It
+  never saw the old contents. It names the file, but can't prove anything about it.
+- **Blame what an earlier run left behind.** If `mkdir out` fails because the last run made
+  `out`, `wy` finds no change, since the command created that folder itself.
 - **Undo personal keys**, such as `~/.ssh/id_rsa`. It never copies them.
 - **See outside your machine.** Remote APIs and databases are invisible.
 - **Notice a different command.** `pytest` and `pytest -v` have separate histories.

@@ -1,0 +1,161 @@
+"""Situations in which wy once gave an answer that was not true."""
+import os
+import shutil
+import subprocess
+import time
+import unittest
+
+from harness import ProjectTest
+
+
+class HonestProofTest(ProjectTest):
+    def path(self, name):
+        return os.path.join(self.dir, name)
+
+    def link(self, target, name):
+        if os.path.lexists(self.path(name)):
+            os.unlink(self.path(name))
+        os.symlink(target, self.path(name))
+
+    def case(self, script, change, *expected, good=None, bad=None):
+        """script passes with the variables `good`, then change() and `bad` break it."""
+        self.write("run.sh", script)
+        self.passes("sh", "run.sh", **(good or {}))
+        change()
+        self.fails("sh", "run.sh", **(bad or {}))
+        report = self.prove()
+        self.assertProven(report, *expected)
+        return report
+
+    # Undoing something halfway made the innocent look guilty.
+
+    def test_folder_moved_behind_a_link(self):
+        self.write("data/x", "1\n")
+        self.write("conf", "good\n")
+
+        def change():
+            shutil.move(self.path("data"), self.path("store"))
+            self.link("store", "data")
+            self.write("conf", "evil\n")
+        self.case("ls data >/dev/null; [ -e data ] && cat data/x && grep -q good conf || exit 1\n",
+                  change, "file conf: modified")
+
+    def test_release_link_with_the_old_release_removed(self):
+        self.write("rel1/conf", "good\n")
+        self.write("rel1/unread", "1\n")
+        self.link("rel1", "live")
+
+        def change():
+            self.write("rel2/conf", "evil\n")
+            self.link("rel2", "live")
+            shutil.rmtree(self.path("rel1"))
+        self.case("ls live/ >/dev/null; grep -q good live/conf\n", change,
+                  "file live: was a link to rel1, now a link to rel2",
+                  "file rel1/conf: deleted")
+
+    def test_file_reached_through_a_link(self):
+        self.write("src/helper", "ok\n")
+        self.write("src/tool", "echo good\n")
+        os.mkdir(self.path("bin"))
+        self.link("../src/tool", "bin/tool")
+        self.case('cat "$(dirname "$(readlink -f bin/tool)")/helper" >/dev/null || exit 3\n'
+                  'sh bin/tool | grep -q good\n',
+                  lambda: self.write("src/tool", "echo evil\n"), "file bin/tool: modified")
+        self.link("../src/new", "bin/tool")
+        self.write("src/tool", "echo good\n")
+        self.write("src/new", "echo evil\n")
+        self.fails("sh", "run.sh")
+        self.assertProven(self.prove(), "file bin/tool: was a link to ../src/tool")
+
+    def test_folder_that_became_a_file(self):
+        self.write("d/x", "1\n")
+        self.write("conf", "good\n")
+
+        def change():
+            shutil.rmtree(self.path("d"))
+            self.write("d", "")
+            self.write("conf", "evil\n")
+        self.case("cat d/x 2>/dev/null; grep -q good conf\n", change, "file conf: modified")
+
+    def test_restored_files_keep_their_dates(self):
+        # make compares dates, so a restored file must not look newer than it was.
+        self.write("source", "1\n")
+        self.write("made", "good\n")
+        os.utime(self.path("source"), (1000, 1000))
+
+        def change():
+            self.write("source", "1 comment\n")
+            os.utime(self.path("source"), (1000, 1000))
+            self.write("made", "evil\n")
+        self.case("cat source >/dev/null; [ source -nt made ] && echo good > made\n"
+                  "grep -q good made\n", change, "file made: modified")
+
+    # A file was called new although it had been there all along.
+
+    def test_old_file_read_only_by_the_failing_run(self):
+        self.write("handler", "echo sorry\n")
+
+        def change():
+            self.write("handler", "echo sorry # comment\n")
+        self.case('[ "$MODE" = good ] && exit 0\n. ./handler\nexit 1\n', change,
+                  "env MODE: value changed", good={"MODE": "good"}, bad={"MODE": "evil"})
+
+    def test_cause_out_of_sight_is_not_replaced_by_an_old_file(self):
+        self.write("handler", "exit 1\n")
+        self.write("run.sh", '[ "$(date +%s)" -lt "$1" ] && exit 0\n. ./handler\n')
+        deadline = str(int(time.time()) + 2)
+        self.passes("sh", "run.sh", deadline)
+        self.write("handler", "exit 1 # comment\n")
+        time.sleep(2.1)
+        report = self.fails("sh", "run.sh", deadline)
+        self.assertIn("file handler: changed or added", report)
+        self.assertNotIn("PROVEN CAUSE", self.prove())
+
+    def test_slow_success_and_quick_failure(self):
+        from wy import prove, snapshot
+        self.write("conf", "good\n")
+        self.write("run.sh", "grep -q good conf || exit 1; sleep 3\n")
+        self.passes("sh", "run.sh")
+        self.write("conf", "evil\n")
+        self.fails("sh", "run.sh")
+        store = snapshot.Store(self.dir)
+        bad, good = store.runs()
+        lab = prove.Lab(store, good, prove.current_state(store, good, bad))
+        self.assertGreater(lab.timeout, 25)
+
+    # Packages.
+
+    def test_same_package_in_another_folder(self):
+        self.make_venv()
+        for folder, version in (("a", "2.0"), ("z", "1.0")):
+            self.install("lib", version, f"V = '{version}'\n")
+            shutil.copytree(self.site, self.path(f"{folder}/site-packages"))
+        for entry in os.listdir(self.site):
+            shutil.rmtree(os.path.join(self.site, entry))
+        self.write("app.py", "import lib\nassert lib.V == '1.0'\n")
+        self.passes(self.python, "app.py", PYTHONPATH=self.path("z/site-packages"))
+        self.fails(self.python, "app.py", PYTHONPATH=self.path("a/site-packages"))
+        self.assertProven(self.prove(), "env PYTHONPATH: value changed")
+
+    def test_package_replaced_by_one_with_the_same_files(self):
+        self.make_venv()
+        self.install("foo", "1.0", "MODE = 'old'\n")
+        self.write("app.py", "import foo\nassert foo.MODE == 'old'\n")
+        self.passes(self.python, "app.py")
+        self.install("foo", "2.0", "MODE = 'new'\n")
+        old = os.path.join(self.site, "foo-2.0.dist-info")
+        new = os.path.join(self.site, "foo_binary-2.0.dist-info")
+        os.rename(old, new)
+        for name in ("METADATA", "RECORD"):
+            with open(os.path.join(new, name)) as f:
+                text = f.read()
+            with open(os.path.join(new, name), "w") as f:
+                f.write(text.replace("Name: foo", "Name: foo-binary").replace("foo-2.0", "foo_binary-2.0"))
+        self.fails(self.python, "app.py")
+        report = self.prove()
+        self.assertIn("Proof: undoing only", report)
+        self.assertIn("package foo: removed (was 1.0)", report)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -47,7 +47,11 @@ def run(argv):
             raise
         say(f"[wy] {error}")  # it used to start, so this is a failure to explain
         trace = tracer.Trace(exit_code=127)
-    current = snapshot.take(store, argv, trace, time.monotonic() - started, good)
+    try:
+        current = snapshot.take(store, argv, trace, time.monotonic() - started, good)
+    except OSError as error:  # the command itself did run, so pass on its result
+        say(f"\n[wy] Could not remember this run: {error}")
+        return trace.exit_code
 
     if trace.exit_code == 0:
         say(f"\n[wy] OK. Remembered {len(current['files'])} files, "

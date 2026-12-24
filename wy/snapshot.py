@@ -142,6 +142,8 @@ class Store:
         self.box  # refuse to add to a store that we cannot read
         os.makedirs(os.path.join(self.dir, "objects"), mode=0o700, exist_ok=True)
         os.makedirs(os.path.join(self.dir, "runs"), exist_ok=True)
+        if os.path.islink(self.dir):
+            raise StoreError(f"{self.dir} is a symbolic link. wy needs a folder of its own.")
         os.chmod(self.dir, 0o700)
         ignore = os.path.join(self.dir, ".gitignore")
         if not os.path.exists(ignore):
@@ -383,7 +385,7 @@ def describe(store, trace, previous=None):
     """The state on disk, right now, of everything a trace touched."""
     dirs = set(packages.site_dirs(trace.reads | trace.missing))
     dirs.update(previous["site_dirs"] if previous else [])
-    versions, owners = packages.scan(sorted(dirs))
+    versions, owners, homes = packages.scan(sorted(dirs), trace.reads)
 
     files = {}
     for traced_path in trace.reads:
@@ -403,7 +405,10 @@ def describe(store, trace, previous=None):
             continue  # a folder, a socket, or already deleted
         digest, info = added
         entry = {"hash": digest, "ctime": info.st_ctime,
-                 "mode": stat.S_IMODE(info.st_mode), "access": access_to(path)}
+                 "mode": stat.S_IMODE(info.st_mode), "access": access_to(path),
+                 "mtime": info.st_mtime_ns}
+        if (real := os.path.realpath(path)) != path:
+            entry["real"] = real
         if path in owners:
             entry["package"] = owners[path]
         if path in trace.programs:
@@ -425,7 +430,13 @@ def describe(store, trace, previous=None):
                     or any(map(NOISY_NAME.fullmatch, path.split(os.sep))))
 
     listed = set(filter(noticeable, trace.listed))
-    places = {*listed, *filter(noticeable, trace.found | trace.writes)}
+    places = {*listed, *filter(noticeable, trace.found | trace.writes),
+              *(path for path in files if os.path.islink(path) and noticeable(path))}
+    # What else is in the project's folders? The command did not ask, so a change here
+    # is no suspect, but it tells us later whether a file is really new.
+    beside = {folder for path in files if path.startswith(store.root + os.sep)
+              and noticeable(path) for folder in parents(path)
+              if (folder + os.sep).startswith(store.root + os.sep)}
     for path in [*filter(noticeable, files), *places]:
         places.update(parents(path))
 
@@ -444,8 +455,10 @@ def describe(store, trace, previous=None):
         "missing": sorted(p for p in trace.missing if not os.path.lexists(p)),
         "listed": {path: names for path in listed
                    if (names := names_in(path)) is not None},
+        "beside": {path: sorted(names_in(path) or ()) for path in beside - listed},
         "places": {path: found for path in places if (found := place(path))},
         "packages": versions,
+        "package_homes": homes,
         "trees": {name: store.put_tree(paths) for name, paths in contents.items()},
         "site_dirs": sorted(dirs),
     }

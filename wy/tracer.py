@@ -33,7 +33,7 @@ IGNORED_ROOTS = ("/proc/", "/sys/", "/dev/")
 
 LINE = re.compile(r"^(\d+)\s+(.*)$")
 RESUMED = re.compile(r"^<\.\.\. \w+ resumed>(.*)$")
-CALL = re.compile(r"^(\w+)\((.*)\)\s+= (-?\d+|\?)(?:<(?:[^>\\]|\\.)*>)?\s*(E[A-Z]+)?")
+CALL = re.compile(r"^(\w+)\((.*)\)\s+= (-?\d+|\?)(?:<((?:[^>\\]|\\.)*)>)?\s*(E[A-Z]+)?")
 QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
 # strace -y prints AT_FDCWD</current/dir> or 5</some/dir> for directory handles.
 DIRFD = re.compile(r"(AT_FDCWD|\d+)<((?:[^>\\]|\\.)*)>")
@@ -154,7 +154,7 @@ def parse(lines, start_dir):
         match = CALL.match(text)
         if not match:
             continue
-        name, args, result, error = match.groups()
+        name, args, result, opened, error = match.groups()
         ok = result != "?" and not result.startswith("-")
 
         dirs = [(kind, unescape(path)) for kind, path in DIRFD.findall(args)]
@@ -184,9 +184,13 @@ def parse(lines, start_dir):
             return os.path.normpath(os.path.join(base, paths[index]))
 
         path = absolute(0)
+        if opened and ok and "/../" in f"/{paths[0]}/":
+            # a/../b is not b if a is a link. Trust the kernel, not the spelling.
+            path = unescape(opened)
         if name == "chdir":
             if ok:
                 cwd[pid] = path
+                trace.found.add(path)
             continue
         if path.startswith(IGNORED_ROOTS):
             continue

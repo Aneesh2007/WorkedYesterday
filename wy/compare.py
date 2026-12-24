@@ -22,6 +22,8 @@ class Change:
     paths: list = field(default_factory=list)
     old_hash: str = None
     old: list = None   # what to put back when there are no old contents (see sandbox.run)
+    entry: dict = None  # what we know about the old file, if we have its contents
+    stuck: str = None  # why it cannot be undone, if we know already
 
 
 def compare(store, good, bad):
@@ -29,8 +31,8 @@ def compare(store, good, bad):
     changed_packages = {c.name: c for c in changes}
     edited_packages = {}
 
-    for path, what, old_hash in _file_changes(good, bad):
-        entry = {**good["files"].get(path, {}), **bad["files"].get(path, {})}
+    for path, what, old, stuck in _file_changes(good, bad):
+        entry = {**(old or {}), **bad["files"].get(path, {})}
         package = entry.get("package")
         if package in changed_packages:
             # 300 changed files from one upgrade are one change, not 300.
@@ -46,9 +48,11 @@ def compare(store, good, bad):
                 entry["project"] = True
             # Written by the failing run and not read by it first: a result of
             # the failure, such as pytest's list of failed tests.
-            entry["result"] = (old_hash is None and path not in bad["files"]
+            entry["result"] = (old is None and path not in bad["files"]
                                and path in bad.get("written", []))
-            changes.append(_file_change(path, what, old_hash, entry))
+            change = _file_change(path, what, old and old["hash"], entry)
+            change.entry, change.stuck = old, stuck
+            changes.append(change)
 
     changes += _noticed_changes(store, good, bad, changes)
     changes += edited_packages.values()
@@ -62,7 +66,7 @@ def _package_changes(good, bad):
     changes = []
     for name in sorted(good["packages"].keys() | bad["packages"].keys()):
         old, new = good["packages"].get(name), bad["packages"].get(name)
-        if old == new:
+        if old == new or _only_found_elsewhere(name, good, bad):
             continue
         what = (f"installed {new}" if old is None else
                 f"removed (was {old})" if new is None else f"{old} -> {new}")
@@ -74,6 +78,17 @@ def _package_changes(good, bad):
             changes.append(Change("package", name, what, 10,
                                   "this command never opened its files"))
     return changes
+
+
+def _only_found_elsewhere(name, good, bad):
+    """Was nothing installed or removed, and does Python just look in other folders now?"""
+    before, now = (run.get("package_homes", {}).get(name) for run in (good, bad))
+    if not now or before == now:
+        return False
+    if before and packages.scan([os.path.dirname(before)])[0].get(name) != good["packages"][name]:
+        return False
+    return max(os.stat(path).st_ctime for path in (now, os.path.join(now, "METADATA"))
+               ) <= good["finished"]
 
 
 def _version_jump(old, new):
@@ -94,33 +109,66 @@ def _version_jump(old, new):
 
 
 def _file_changes(good, bad):
+    """Yield (path, what happened, the old file, why it can't be undone)."""
     for path, old in good["files"].items():
+        if "real" in old and _link_moved(good, path):
+            # The link is a change by itself. What about the file that it led to?
+            path = old["real"]
+            if path in good["files"]:
+                continue
         new = bad["files"].get(path)
         new_hash = new["hash"] if new else snapshot.hash_file(path)
         lost = _lost_access(old.get("access", ""), path, "x" if old.get("program") else "")
         if new_hash is None and _is_gone(path):
-            yield path, "deleted", old["hash"]
+            yield path, "deleted", old, None
         elif new_hash is None:
             # Something is there. If its folder is closed, that is the change.
             if os.access(os.path.dirname(path), os.X_OK):
-                yield path, "can no longer be read", old["hash"]
+                yield path, "can no longer be read", old, None
         elif new_hash != old["hash"]:
-            yield path, "modified" + (f", {lost}" if lost else ""), old["hash"]
+            yield path, "modified" + (f", {lost}" if lost else ""), old, None
         elif lost:
-            yield path, lost, old["hash"]
+            yield path, lost, old, None
 
     was_missing = set(good["missing"])
     for path in was_missing:
-        if os.path.isfile(path):
-            yield path, "appeared (the good run looked for it and found nothing)", None
+        if os.path.isfile(path) or (os.path.isdir(path) and not packages.SITE_DIR.match(path)
+                                    and not snapshot.NOISY_NAME.fullmatch(os.path.basename(path))):
+            yield path, "appeared (the good run looked for it and found nothing)", None, None
 
     for path, new in bad["files"].items():
         if path in good["files"] or path in was_missing:
             continue
         # Used only by the failing run. If it is older than the good run it was
         # there all along, for example a source file opened to print a traceback.
-        if new["ctime"] > good["finished"]:
-            yield path, "new since the last success", None
+        if new["ctime"] <= good["finished"]:
+            continue
+        if "package" in new or _was_absent(good, path):
+            yield path, "new since the last success", None, None
+        else:
+            # Deleting it would not bring back the past, if it was there already.
+            yield (path, "changed or added since the last success, which did not read it",
+                   None, "wy never saw its old contents, or that there were none")
+
+
+def _was_absent(good, path):
+    """Do we know that the good run could not have found this path?"""
+    seen = {**good.get("beside", {}), **good.get("listed", {})}
+    if path in good.get("places", {}):
+        return False
+    for folder in snapshot.parents(path):
+        name = os.path.basename(path)
+        if folder in seen:
+            return name not in seen[folder] and not snapshot.NOISY_NAME.fullmatch(name)
+        path = folder
+    return False
+
+
+def _link_moved(good, path):
+    """Does a symbolic link on the way to this path lead somewhere else than before?"""
+    places = good.get("places", {})
+    return any(places[p][0].startswith("-> ") and snapshot.kind_of(p) != places[p][0]
+               for p in (path, *snapshot.parents(path)) if p in places)
 
 
 def _is_gone(path):
@@ -153,9 +201,9 @@ def _noticed_changes(store, good, bad, known):
     def inside(path, folders):
         return path in folders or any(folder in folders for folder in snapshot.parents(path))
 
-    def add(path, what, score, why, old=None):
+    def add(path, what, score, why, old=None, stuck=None):
         kind = "folder" if "folder" in (snapshot.kind_of(path), (old or [""])[0]) else "file"
-        changes.append(Change(kind, path, what, score, why, [path], None, old))
+        changes.append(Change(kind, path, what, score, why, [path], old=old, stuck=stuck))
         handled.add(path)
 
     # Added to a folder that the command lists. Leave out what the command itself
@@ -192,7 +240,8 @@ def _noticed_changes(store, good, bad, known):
         path for path in handled if _is_gone(path)}
     crowded = {folder for path in gone for folder in snapshot.parents(path)}
     for path, (kind, mode, access) in sorted(before.items()):
-        if path in handled or path in crowded or (path in gone and inside(path, own)):
+        if (path in handled and not kind.startswith("-> ")) or path in crowded or (
+                path in gone and inside(path, own)):
             continue
         old = ["link", kind[3:]] if kind.startswith("-> ") else [kind, mode]
         if path in gone:
@@ -201,8 +250,10 @@ def _noticed_changes(store, good, bad, known):
         now = snapshot.kind_of(path)
         if now is None or now != kind:
             if now is not None:
-                add(path, f"was {_describe(kind)}, now {_describe(now)}", 70,
-                    "the command looked at it", old)
+                link = kind.startswith("-> ")
+                add(path, f"was {_describe(kind)}, now {_describe(now)}", 70 if link else 30,
+                    "the command looked at it", old,
+                    None if link else "wy did not save everything that was in it")
             continue
         if kind.startswith("-> "):
             continue  # its target has an entry of its own
@@ -230,7 +281,8 @@ def _file_change(path, what, old_hash, entry):
         score, why = 90, "a project file this command reads"
     else:
         score, why = 50, "a file outside the project that this command reads"
-    return Change("file", path, what, score, why, [path], old_hash)
+    return Change("folder" if os.path.isdir(path) else "file", path, what, score, why,
+                  [path], old_hash)
 
 
 def _env_changes(store, good, bad):
@@ -265,7 +317,7 @@ def _mentioned_in(store, name, *runs):
 
 def both_versions(store, change):
     """The text of a changed file before and now, or None if we cannot read it."""
-    if change.kind != "file" or not change.old_hash:
+    if change.kind != "file" or not change.old_hash or change.stuck:
         return None
     old, new = store.get(change.old_hash), snapshot.read_file(change.name)
     if old is None or new is None:

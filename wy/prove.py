@@ -153,14 +153,19 @@ def undo(store, change, good, bad):
                                store.object_path(digest), digest]
         return edits, {}
 
+    if change.stuck:
+        return change.stuck
     if change.old_hash is None:
         return {change.name: change.old}, {}
     if not store.has(change.old_hash):
         if redact.is_secret_file(change.name):
             return "it looks like a personal key, so wy never copied it"
         return "its old contents were not saved (a system file, or too large)"
-    return {change.name: ["file", good["files"][change.name].get("mode", 0o644),
-                          store.object_path(change.old_hash), change.old_hash]}, {}
+    old = change.entry
+    # Write to the file itself. Replacing a link by a file would be another change.
+    return {old.get("real", change.name): [
+        "file", old.get("mode", 0o644), store.object_path(change.old_hash),
+        change.old_hash, old.get("mtime")]}, {}
 
 
 def failing_env(store, bad):
@@ -176,7 +181,15 @@ def failing_env(store, bad):
             raise ProveError(f"{name} is not set as it was in the failed run, and its value "
                              "was not saved.\n     Set it again and retry.")
         env[name] = os.fsdecode(value)
+    if "PWD" in env:
+        env["PWD"] = bad["cwd"]  # wy prove may have been started in another folder
     return env
+
+
+def existing(folder):
+    while not os.path.isdir(folder):
+        folder = os.path.dirname(folder)
+    return folder
 
 
 class Lab:
@@ -197,8 +210,8 @@ class Lab:
         self.secrets = self._secrets(store, good, bad)
         touched = {os.path.dirname(p) for edits, _ in self.undos.values() for p in edits}
         self.writable = [store.root, bad["cwd"], os.path.expanduser("~"),
-                         "/tmp", "/var/tmp", *filter(os.path.isdir, touched)]
-        self.timeout = max(20, 10 * bad["duration"])
+                         "/tmp", "/var/tmp", *map(existing, touched)]
+        self.timeout = max(20, 10 * bad["duration"], 10 * good["duration"])
         # Emptying one of these must not remove it: it was there before.
         self.keep = list(good.get("places", {}))
         self.seen, self.count = {}, 0
@@ -228,7 +241,10 @@ class Lab:
         for change in self.changes:
             if id(change) not in key:
                 files, variables = self.undos[id(change)]
-                edits.update(files)
+                for path, edit in files.items():
+                    # Two packages can own one file. Then putting it back wins.
+                    if edit is not None or path not in edits:
+                        edits[path] = edit
                 env.update(variables)
         env = {name: value for name, value in env.items() if value is not None}
         result = sandbox.run(self.bad["argv"], self.bad["cwd"], env, edits,

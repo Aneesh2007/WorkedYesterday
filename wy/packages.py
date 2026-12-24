@@ -18,9 +18,12 @@ def site_dirs(paths):
     return sorted({m.group(1) for m in map(SITE_DIR.match, paths) if m})
 
 
-def scan(dirs):
-    """Return ({package: version}, {file path: package})."""
-    versions, owners = {}, {}
+def scan(dirs, used=()):
+    """Return ({package: version}, {file path: package}, {package: its .dist-info}).
+
+    Two folders can hold the same package. The one with a `used` file counts.
+    """
+    versions, owners, places, loaded = {}, {}, {}, set()
     for site in dirs:
         try:
             entries = sorted(os.listdir(site))
@@ -33,10 +36,14 @@ def scan(dirs):
             name, version = _metadata(info)
             if not name:
                 continue
-            versions.setdefault(name, version)
-            for path in _record(info):
-                owners[os.path.normpath(os.path.join(site, path))] = name
-    return versions, owners
+            files = [os.path.normpath(os.path.join(site, path)) for path in _record(info)]
+            owners.update(dict.fromkeys(files, name))
+            in_use = name not in loaded and any(path in used for path in files)
+            if name not in versions or in_use:
+                versions[name], places[name] = version, info
+            if in_use:
+                loaded.add(name)
+    return versions, owners, places
 
 
 def _metadata(info):
