@@ -79,6 +79,9 @@ CASES = {
         "    assert Retry(total=3, method_whitelist=['GET']).total == 3\n"),
 }
 
+# New packages that the guilty one brings along. They are part of the cause too.
+HELPERS = {"pydantic-core", "annotated-types"}
+
 
 def download():
     os.makedirs(WHEELS, exist_ok=True)
@@ -92,43 +95,56 @@ def download():
 
 
 class RealCase(Project):
-    def __init__(self, name):
-        self.name = name
+    """Pass with the old packages, upgrade everything, fail, and ask wy why."""
+
+    def __init__(self, old, new, test, wheels=WHEELS):
+        self.old, self.new, self.test, self.wheels = old, new, test, wheels
         self.create()
 
     def pip(self, requirements):
         subprocess.run([self.python, "-m", "pip", "install", "-q", "--no-index",
-                        "--disable-pip-version-check", "--find-links", WHEELS,
+                        "--disable-pip-version-check", "--find-links", self.wheels,
                         *requirements], check=True, capture_output=True, text=True)
 
     def run(self):
-        guilty, old, new, test = CASES[self.name]
+        """Returns (first list of suspects, proof), or (None, what went wrong)."""
         try:
             subprocess.run([sys.executable, "-m", "venv", f"{self.dir}/venv"], check=True)
             self.python = f"{self.dir}/venv/bin/python"
-            self.pip(old + OLD_TOOLS)
-            self.write("test_app.py", test)
+            self.pip(self.old)
+            self.write("test_app.py", self.test)
             self.write("pytest.ini", "[pytest]\naddopts = -q\n")
             command = ("run", self.python, "-m", "pytest", "test_app.py")
             first = self.wy(*command)
             assert first.returncode == 0, first.stdout + first.stderr
-            self.pip(new + NEW_TOOLS)
+            self.pip(self.new)
             self.write("pytest.ini", "[pytest]\naddopts = -q --tb=short\n")
             suspects = self.wy(*command)
             assert suspects.returncode != 0, suspects.stdout
-            report = self.wy("prove").stderr
-            # What to undo: the marked lines, or everything named if none is marked.
-            line = r"^ {7}(?:package|file|env) (\S+?):.*"
-            fix = (set(re.findall(line + "<- undoing only this", report, re.M))
-                   or set(re.findall(line, report, re.M)))
-            exact = "Proof: undoing only" in report and fix == guilty
-            return exact, suspects.stderr, report
+            return suspects.stderr, self.wy("prove").stderr
         except subprocess.CalledProcessError as error:
-            return False, "", f"could not set up: {error.stderr}"
+            return None, f"could not set up: {error.stderr}"
         except AssertionError as error:
-            return False, "", f"the case itself is wrong:\n{error}"
+            return None, f"the case itself is wrong:\n{error}"
         finally:
             shutil.rmtree(self.dir)
+
+
+def named(report):
+    """(everything named as a cause, those marked as enough to undo)."""
+    line = r"^ {7}(?:package|file|folder|env) (\S+?):.*"
+    return (set(re.findall(line, report, re.M)),
+            set(re.findall(line + "<- undoing only this", report, re.M)))
+
+
+def judge(name):
+    guilty, old, new, test = CASES[name]
+    suspects, report = RealCase(old + OLD_TOOLS, new + NEW_TOOLS, test).run()
+    causes, enough = named(report)
+    # What to undo: the marked lines, or everything named if none is marked.
+    exact = ("Proof: undoing only" in report and causes - HELPERS == guilty
+             and (enough or causes) == guilty)
+    return exact, suspects, report
 
 
 def main():
@@ -137,7 +153,7 @@ def main():
     verbose = "-v" in sys.argv
     started = time.time()
     with ThreadPoolExecutor(5) as pool:
-        results = list(pool.map(lambda name: RealCase(name).run(), CASES))
+        results = list(pool.map(judge, CASES))
     for name, (exact, suspects, report) in zip(CASES, results):
         print(f"\n=== {name}: {'PROVEN EXACTLY' if exact else 'MISSED'}")
         if verbose or not exact:

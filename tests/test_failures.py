@@ -50,6 +50,7 @@ ____________________________ ERROR collecting test_b.py ________________________
 E   ModuleNotFoundError: No module named 'something_with_a_long_name'
 _______________________________ TestX.test_one _______________________________
 E       KeyError: 'inner'
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
 
 During handling of the above exception, another exception occurred:
 
@@ -74,13 +75,15 @@ FAILED test_a.py::TestX::test_one - ValueError: the outer mess...
 
 # Stands for pytest, which these tests cannot install. It prints the same summary.
 FAKE_PYTEST = """\
-import random, sys, tests
+import os, random, sys, tests
 failed = []
 for name in sorted(n for n in dir(tests) if n.startswith("test_")):
     try:
         getattr(tests, name)()
     except Exception as error:
         failed.append(f"FAILED tests.py::{name} - {type(error).__name__}: {error}")
+if os.path.exists("style") and open("style").read() == "short":
+    failed = [line[:55] + "..." for line in failed]
 if failed:
     print("=== short test summary info ===", *failed, sep="\\n")
     print(f"{len(failed)} failed in 0.{random.randrange(10, 99)}s")
@@ -116,6 +119,21 @@ class SeveralFailuresTest(ProjectTest):
         self.assertProven(report, "file a: modified", "file b: modified")
         self.assertIn("these cause it together", report)
         self.assertIn("leads to: AssertionError: new behaviour (in tests.py::test_a)", report)
+
+    def test_how_a_failure_is_printed_does_not_matter(self):
+        # An edit that only shortens messages must not be blamed with the cause.
+        for before, after in (("long", "short"), ("short", "long")):
+            self.write("style", before)
+            tests = "def test_a(): assert read('a') == 'old', 'the value of a has changed'\n"
+            if before == "long":
+                self.suite(tests)
+            for name in "abc":
+                self.write(name, "old")
+            self.passes("python3", "-B", "pytest.py")
+            self.write("style", after)
+            self.write("a", "new")
+            self.fails("python3", "-B", "pytest.py")
+            self.assertProven(self.prove(), "file a: modified")
 
     def test_a_test_that_fails_only_sometimes_beside_a_real_cause(self):
         report = self.suite("import random\n"

@@ -16,7 +16,7 @@ ERROR_LINE = re.compile(
 # The parts of pytest's output that say which test failed, and why.
 PYTEST_SUMMARY = re.compile(r"^=+ short test summary info =+$")
 PYTEST_FAILED = re.compile(r"^(?:FAILED|ERROR) (.+?)(?: - (.*))?$")
-PYTEST_SECTION = re.compile(r"^_+ (.+) _+$")
+PYTEST_SECTION = re.compile(r"^_+ (.*[^_ ].*) _+$")
 
 
 class ProveError(Exception):
@@ -89,10 +89,21 @@ def without_numbers(message):
     return re.sub(r"\d+", "#", re.sub(r"0x[0-9a-fA-F]+", "#", message))
 
 
-# Ways to recognise a failure again, the most precise first.
-MARKS = [lambda test, message: (test, without_numbers(message)),
-         lambda test, message: test,
-         lambda test, message: ""]
+def same_message(one, other):
+    """The same test with the same message, even if one of them was printed shorter."""
+    (test_a, a), (test_b, b) = one, other
+    a, b = (without_numbers(re.sub(r"\.\.\.$", "", message)) for message in (a, b))
+    if test_a and test_b:
+        return test_a == test_b and (a.startswith(b) or b.startswith(a))
+    return a == b
+
+
+def same_test(one, other):
+    return one[0] == other[0]
+
+
+def same_exit_code(one, other):
+    return True  # we only compare failures with equal exit codes
 
 
 def by_evidence(changes, output):
@@ -245,12 +256,14 @@ def prove(lab):
     if not all(o.passed for o in passing):
         return verdict("flaky")
 
-    # What can we recognise a failure by? Use the most precise mark that two
-    # identical runs agree on: test and message, or test, or only the exit code.
-    def marks(outcome, mark):
-        return {mark(*failure) for failure in outcome.failures}
+    # How can we recognise a failure? Use the strictest way in which two identical
+    # runs agree: test and message, or only the test, or only the exit code.
+    def shows(outcome, failure):
+        return any(same(failure, other) for other in outcome.failures)
 
-    mark = next(mark for mark in MARKS if marks(failing[0], mark) & marks(failing[1], mark))
+    for same in (same_message, same_test, same_exit_code):
+        if any(shows(failing[1], failure) for failure in failing[0].failures):
+            break
 
     causes, remaining = [], by_evidence(lab.changes, failing[0].output)
     repeated = failing[0]
@@ -261,17 +274,16 @@ def prove(lab):
         # Several tests may fail for different reasons. Chase one failure; the
         # others get their turn when this one is fixed. Skip those that come and go.
         repeated = repeated or lab.run(remaining, repeat=True)
-        steady = marks(target, mark) & marks(repeated, mark)
-        chosen = next((f for f in target.failures if mark(*f) in steady), None)
+        chosen = next((f for f in target.failures if shows(repeated, f)), None)
         if chosen is None:
             return verdict("flaky")
         repeated = None
 
         # A combination can fail in a new way, such as a half-finished upgrade.
         # That says nothing about our failure, so it does not count.
-        def fails(kept, repeat=False, code=target.exit_code, wanted=mark(*chosen)):
+        def fails(kept, repeat=False, code=target.exit_code, chosen=chosen):
             result = lab.run(kept, repeat)
-            return result.exit_code == code and wanted in marks(result, mark)
+            return result.exit_code == code and shows(result, chosen)
 
         # Try the top-ranked suspect alone first. Usually it is the cause.
         guess = remaining[:1]
@@ -287,8 +299,8 @@ def prove(lab):
             result = lab.run([c for c in before if c is not change])
             if after.passed or result.passed:
                 return result.passed
-            return (result.exit_code == after.exit_code and mark(*chosen) not in
-                    marks(result, mark) <= marks(after, mark))
+            return (result.exit_code == after.exit_code and not shows(result, chosen)
+                    and all(shows(after, failure) for failure in result.failures))
 
         fixes = cause if len(cause) == 1 else [c for c in cause if repairs(c)]
         causes.append(Cause(cause, in_words(*chosen), fails, fixes))

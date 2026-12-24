@@ -535,8 +535,14 @@ the command still fails, there is another cause, so we repeat.
 tests run once more at the end. This makes a wrong answer less likely, not
 impossible.
 
-**Try it.** In `MARKS` in `wy/prove.py`, delete the first line, so that failures are
-compared by test name only. Run `tests/test_failures.py`. Which test fails, and what
+The first version of this fix had its own bug. An edit to `pytest.ini` made messages
+print shorter, and `wy` took the shorter message for a different failure. So it blamed
+the harmless edit together with the real cause. How a failure is *printed* is not what
+the failure *is*, so a message now also matches a cut-off copy of itself. The unit tests
+had passed. Rerunning the real packages showed the bug: 26 test runs instead of 8.
+
+**Try it.** In `prove` in `wy/prove.py`, remove `same_message` from the `for` loop, so that
+failures are compared by test name only. Run `tests/test_failures.py`. Which test fails, and what
 does `wy` blame now?
 
 ### What we can't undo
