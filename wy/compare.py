@@ -5,12 +5,11 @@ from line 3 on were never opened, and that is a result of the bug, not its
 cause. So each input of the good run is checked against the disk as it is now.
 """
 
-import difflib
 import os
 import re
 from dataclasses import dataclass, field
 
-from . import packages, snapshot
+from . import packages, redact, snapshot
 
 
 @dataclass
@@ -159,18 +158,19 @@ def _mentioned_in(store, name, *runs):
     return None
 
 
-def text_diff(store, change, limit=8):
-    """The changed lines of a project file, when both versions are readable text."""
-    if not change.old_hash or snapshot.is_secret_file(change.name):
-        return []
+def both_versions(store, change):
+    """The text of a changed file before and now, or None if we cannot read it."""
+    if change.kind != "file" or not change.old_hash:
+        return None
     old, new = store.get(change.old_hash), snapshot.read_file(change.name)
     if old is None or new is None:
-        return []
+        return None
     try:
-        old, new = old.decode().splitlines(), new[0].decode().splitlines()
+        return old.decode(), new[0].decode()
     except UnicodeDecodeError:
-        return []
-    lines = [line for line in difflib.unified_diff(old, new, lineterm="", n=0)
-             if line[:1] in "+-" and line[:3] not in ("+++", "---")]
-    extra = len(lines) - limit
-    return lines[:limit] + ([f"... {extra} more changed lines"] if extra > 0 else [])
+        return None
+
+
+def text_diff(store, change):
+    texts = both_versions(store, change)
+    return redact.diff(change.name, *texts) if texts else []

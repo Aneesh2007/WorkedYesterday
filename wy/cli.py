@@ -1,11 +1,10 @@
 """The command line: wy run, wy prove, wy log, wy show, wy clean."""
 
 import os
-import shlex
 import sys
 import time
 
-from . import compare, prove, sandbox, snapshot, tracer
+from . import compare, crypto, prove, redact, sandbox, snapshot, tracer
 
 USAGE = """\
 usage:
@@ -92,14 +91,14 @@ def prove_cause(network):
         if live:
             print(f"\r\033[K[wy] {text}", end="", file=sys.stderr, flush=True)
 
-    say(f"[wy] Finding out why this fails: {shlex.join(bad['argv'])}")
+    say(f"[wy] Finding out why this fails: {redact.command(bad['argv'])}")
     say("[wy] Experiments run in a sandbox. Your files are not changed.")
     started = time.monotonic()
     lab = prove.Lab(store, good, prove.current_state(store, good, bad), network, notify)
     verdict = prove.prove(lab)
     if live:
         print("\r\033[K", end="", file=sys.stderr)
-    explain(store, verdict, network)
+    explain(store, verdict, network, lab.secrets)
     bad["verdict"] = [f"{c.kind} {shorten(c.name, store.root)}: {c.what}"
                       for cause in verdict.causes for c in cause.fixes or cause.changes]
     store.save_run(bad)
@@ -108,7 +107,7 @@ def prove_cause(network):
     return 0 if verdict.status == "proven" else 1
 
 
-def explain(store, verdict, network):
+def explain(store, verdict, network, secrets):
     offline = "" if network else " or needs the network (try: wy prove --network)"
     if verdict.status == "passes":
         say("\n[wy] NOT PROVEN. With nothing undone, the command passes in the sandbox.")
@@ -119,7 +118,7 @@ def explain(store, verdict, network):
         say("     change can be blamed reliably.")
     elif verdict.status == "unrestorable":
         say("\n[wy] NOT PROVEN. It still fails after undoing everything wy can undo:")
-        say(f"       {verdict.outcome.error}")
+        say(f"       {redact.text(verdict.outcome.error, secrets)}")
         say(f"     The cause is something wy did not undo{offline}.")
         for change, reason in verdict.skipped:
             say(f"     - could not undo {change.kind} "
@@ -135,7 +134,8 @@ def explain(store, verdict, network):
                 f"{change.what}{enough}")
             for line in compare.text_diff(store, change):
                 say(f"         {line}")
-        say(f"     leads to: {cause.error or 'a failure with no message'}")
+        error = redact.text(cause.error, secrets)
+        say(f"     leads to: {error or 'a failure with no message'}")
     if verdict.causes:
         what = "this" if sum(len(c.changes) for c in verdict.causes) == 1 else "these"
         say(f"\n     Proof: undoing only {what} makes the command pass.")
@@ -146,7 +146,7 @@ def log():
     for entry in store.runs():
         result = "ok    " if entry["exit_code"] == 0 else "FAILED"
         print(f"{when(entry['finished'])}  {result}  {entry['duration']:6.2f}s  "
-              f"{shlex.join(entry['argv'])}")
+              f"{redact.command(entry['argv'])}")
         for cause in entry.get("verdict", []):
             print(f"{'':21}proven cause: {cause}")
     return 0
@@ -169,7 +169,7 @@ def show():
     project = [p for p, f in files.items() if f.get("project")]
     programs = [p for p, f in files.items() if f.get("program")]
     used = {f["package"] for f in files.values() if "package" in f}
-    print(f"command   {shlex.join(latest['argv'])}  (exit code {latest['exit_code']})")
+    print(f"command   {redact.command(latest['argv'])}  (exit code {latest['exit_code']})")
     print(f"files     {len(files)} read, {len(latest['missing'])} looked for but missing")
     print("programs  " + ", ".join(sorted(programs)))
     print("project   " + ", ".join(sorted(shorten(p, store.root) for p in project)))
@@ -195,7 +195,8 @@ def main(args=None):
     except tracer.TraceError as error:
         say(f"[wy] {error}")
         return 127
-    except (prove.ProveError, sandbox.SandboxError) as error:
+    except (prove.ProveError, sandbox.SandboxError, snapshot.StoreError,
+            crypto.CryptoError) as error:
         say(f"\n[wy] {error}")
         return 2
     say(USAGE)

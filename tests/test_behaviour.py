@@ -39,19 +39,6 @@ class BehaviourTest(ProjectTest):
         self.assertIn("Probably unrelated: OTHER", report)
         self.assertNotIn("hunter", report)
 
-    def test_secrets_are_never_written_to_the_store(self):
-        self.write(".env", "PASSWORD=topsecret\n")
-        self.passes("cat", ".env", API_TOKEN="hunter2")
-        import zlib
-        for folder, _, names in os.walk(os.path.join(self.dir, ".wy")):
-            for name in names:
-                with open(os.path.join(folder, name), "rb") as f:
-                    data = f.read()
-                if os.sep + "objects" in folder:
-                    data = zlib.decompress(data)
-                self.assertNotIn(b"topsecret", data)
-                self.assertNotIn(b"hunter2", data)
-
     def test_no_change_is_reported_honestly(self):
         # Fails on every second run through a counter outside wy's view: the clock.
         self.write("run.sh", '[ "$(date +%s)" -lt "$1" ]\n')

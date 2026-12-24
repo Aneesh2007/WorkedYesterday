@@ -4,6 +4,7 @@ import socket
 import unittest
 
 from harness import ProjectTest
+from wy.tracer import find_strace
 
 
 class ProveLimitsTest(ProjectTest):
@@ -47,22 +48,44 @@ class ProveLimitsTest(ProjectTest):
             self.assertIn("--network", offline)
             self.assertProven(self.prove("--network"), "file conf: modified")
 
-    def test_secret_value_is_named_as_the_remaining_suspect(self):
+    def with_personal_key(self, script):
+        """A project beside a home folder that holds a key wy must not copy."""
+        self.write("home/.netrc", "one\n")
+        self.write("work/conf", "good\n")
+        self.write("work/run.sh", script)
+        root = self.dir
+        self.addCleanup(setattr, self, "dir", root)
+        self.dir = os.path.join(root, "work")
+        self.env.update(HOME=os.path.join(root, "home"), WY_STRACE=find_strace())
+        self.passes("sh", "run.sh")
+        with open(os.path.join(root, "home/.netrc"), "w") as f:
+            f.write("two\n")
+
+    def test_change_that_cannot_be_undone_is_named_as_the_suspect(self):
+        self.with_personal_key("grep -q one $HOME/.netrc\n")
+        self.fails("sh", "run.sh")
+        report = self.prove()
+        self.assertIn("NOT PROVEN", report)
+        self.assertRegex(report, r"could not undo file \S+\.netrc.*personal key")
+
+    def test_change_that_cannot_be_undone_does_not_block_a_proof(self):
+        self.with_personal_key("cat $HOME/.netrc; grep -q good conf\n")
+        self.write("conf", "evil\n")
+        self.fails("sh", "run.sh")
+        self.assertProven(self.prove(), "file conf: modified")
+
+    def test_secret_variable_is_proven_and_not_shown(self):
         self.write("run.sh", '[ "$API_TOKEN" = hunter2 ]\n')
         self.passes("sh", "run.sh", API_TOKEN="hunter2")
         self.fails("sh", "run.sh", API_TOKEN="hunter3")
-        report = self.prove(API_TOKEN="hunter3")
-        self.assertIn("NOT PROVEN", report)
-        self.assertIn("could not undo env API_TOKEN", report)
-        self.assertIn("API_TOKEN is not set", self.prove())
+        report = self.prove()  # this shell does not have the variable at all
+        self.assertProven(report, "env API_TOKEN: value changed")
+        self.assertNotIn("hunter", report)
 
-    def test_changed_secret_does_not_block_an_innocent_verdict(self):
-        self.write("conf", "good\n")
-        self.write("run.sh", "grep -q good conf\n")
-        self.passes("sh", "run.sh", API_TOKEN="hunter2")
-        self.write("conf", "evil\n")
-        self.fails("sh", "run.sh", API_TOKEN="hunter3")
-        self.assertProven(self.prove(API_TOKEN="hunter3"), "file conf: modified")
+    def test_pipes_end_normally(self):
+        # Python ignores SIGPIPE. If the command inherited that, `yes` would complain.
+        self.break_config("[ -z \"$( (yes | head -1 >/dev/null) 2>&1 )\" ] || exit 6")
+        self.assertProven(self.prove(), "file conf: modified")
 
     def test_flaky_command(self):
         # The result depends on the clock, so identical runs disagree.

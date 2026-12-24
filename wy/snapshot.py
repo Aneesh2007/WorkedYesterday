@@ -1,24 +1,22 @@
 """Step 2, SNAPSHOT: save the inputs of a run, addressed by content hash like Git.
 
 .wy/
-  key              random secret used to fingerprint environment variables
-  objects/ab/cd..  file contents, named by the SHA-256 of those contents
-  runs/<id>.json   one run: its result, and the hash of every input
-  index.json       hashes of files that have not changed since we last looked
+  format           store version, and which key it was made with
+  objects/ab/cd..  file contents, named by a keyed hash of those contents
+  runs/<id>        one run: its result, and the hash of every input
+  index            hashes of files that have not changed since we last looked
+
+Everything except `format` is encrypted, with a key kept outside the project.
 """
 
-import fnmatch
 import hashlib
-import hmac
 import json
 import os
-import re
-import secrets
 import stat
 import time
 import zlib
 
-from . import packages
+from . import crypto, packages, redact
 
 MAX_STORED_SIZE = 5 * 1024 * 1024
 MAX_PACKAGE_FILE = 64 * 1024 * 1024  # compiled libraries can be large
@@ -32,24 +30,6 @@ SYSTEM_ROOTS = ("/usr/", "/lib", "/bin/", "/sbin/", "/opt/", "/snap/", "/nix/")
 NOISY_ENV = {"_", "SHLVL", "PWD", "OLDPWD", "COLUMNS", "LINES", "TERM",
              "WINDOWID", "WT_SESSION", "WT_PROFILE_ID", "WSL_INTEROP",
              "PS1", "PROMPT", "VIRTUAL_ENV_PROMPT"}
-
-# Fingerprinted, but their contents are never copied into the store.
-SECRET_FILES = [".env*", "*.env", "*.pem", "*.key", "id_*", "*credential*",
-                "*secret*", ".netrc", ".pypirc", ".npmrc"]
-
-# The values of these variables are fingerprinted but never stored.
-SECRET_ENV_NAME = re.compile(
-    r"TOKEN|SECRET|PASS|KEY|CRED|AUTH|COOKIE|SESSION|DSN|PRIVATE", re.I)
-PASSWORD_IN_URL = re.compile(r"://[^/\s]*@")
-
-
-def is_secret_env(name, value):
-    return bool(SECRET_ENV_NAME.search(name) or PASSWORD_IN_URL.search(value))
-
-
-def is_secret_file(path):
-    name = os.path.basename(path).lower()
-    return any(fnmatch.fnmatch(name, pattern) for pattern in SECRET_FILES)
 
 
 def source_of(path):
@@ -90,11 +70,16 @@ def hash_file(path):
     return digest.hexdigest()
 
 
+class StoreError(Exception):
+    pass
+
+
 class Store:
     def __init__(self, root):
         self.root = root
         self.dir = os.path.join(root, ".wy")
         self._index = None
+        self._box = None
 
     @classmethod
     def locate(cls, start):
@@ -109,6 +94,7 @@ class Store:
             folder = parent
 
     def prepare(self):
+        self.box  # refuse to add to a store that we cannot read
         os.makedirs(os.path.join(self.dir, "objects"), mode=0o700, exist_ok=True)
         os.makedirs(os.path.join(self.dir, "runs"), exist_ok=True)
         os.chmod(self.dir, 0o700)
@@ -117,36 +103,70 @@ class Store:
             with open(ignore, "w") as f:
                 f.write("*\n")
 
-    def key(self):
-        path = os.path.join(self.dir, "key")
-        if not os.path.exists(path):
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as f:
-                f.write(secrets.token_bytes(32))
+    @property
+    def box(self):
+        """The encryption key, once we know that it fits this store."""
+        if self._box is None:
+            box = crypto.load_box()
+            marker = os.path.join(self.dir, "format")
+            expected = {"version": 2, "key": box.hash("check", b"")[:16]}
+            try:
+                with open(marker) as f:
+                    found = json.load(f)
+            except FileNotFoundError:
+                if os.path.exists(os.path.join(self.dir, "objects")):
+                    raise StoreError(
+                        f"{self.dir} was made by an older wy, which did not encrypt "
+                        "what it saved.\n     It may hold passwords in plain text. "
+                        "Delete that folder and start again.")
+                os.makedirs(self.dir, mode=0o700, exist_ok=True)
+                self._write(marker, json.dumps(expected).encode())
+                found = expected
+            if found != expected:
+                raise StoreError(f"{self.dir} was made with a different key or version of "
+                                 f"wy (the key is {crypto.key_path()}).\n     If that key is "
+                                 "gone, delete the .wy folder and start again.")
+            self._box = box
+        return self._box
+
+    @staticmethod
+    def _write(path, data):
+        """Atomic: a reader sees the old file or the new one, never half of one."""
+        draft = f"{path}.{os.getpid()}.tmp"
+        with open(draft, "wb") as f:
+            f.write(data)
+        os.replace(draft, path)
+
+    def _write_json(self, path, label, value):
+        data = zlib.compress(json.dumps(value).encode(), 1)
+        self._write(path, self.box.seal(data, label))
+
+    def _read_json(self, path, label):
         with open(path, "rb") as f:
-            return f.read()
+            return json.loads(zlib.decompress(self.box.open(f.read(), label)))
 
     def fingerprint(self, value):
         """A keyed hash. Plain SHA-256 of a short password can be guessed
         offline; without the key, guesses cannot even be checked."""
-        return hmac.new(self.key(), os.fsencode(value), hashlib.sha256).hexdigest()
+        return self.box.hash("value", os.fsencode(value))
 
     def object_path(self, digest):
-        return os.path.join(self.dir, "objects", digest[:2], digest[2:])
+        # Name the object by a keyed hash. A plain one would let anyone holding
+        # the folder check whether a guessed password matches a file.
+        name = self.box.hash("name", digest.encode())
+        return os.path.join(self.dir, "objects", name[:2], name[2:])
 
     def put(self, data, digest):
         path = self.object_path(digest)
         if not self.freshen(digest):  # same content is only ever stored once
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path + ".tmp", "wb") as f:
-                f.write(zlib.compress(data, 1))
-            os.replace(path + ".tmp", path)  # atomic: never half an object
+            self._write(path, self.box.seal(zlib.compress(data, 1), digest))
 
     def get(self, digest):
         try:
             with open(self.object_path(digest), "rb") as f:
-                return zlib.decompress(f.read())
-        except OSError:
+                return zlib.decompress(self.box.open(f.read(), digest))
+        except FileNotFoundError:
             return None
 
     def has(self, digest):
@@ -197,17 +217,14 @@ class Store:
     def index(self):
         if self._index is None:
             try:
-                with open(os.path.join(self.dir, "index.json")) as f:
-                    self._index = json.load(f)
-            except (OSError, ValueError):
+                self._index = self._read_json(os.path.join(self.dir, "index"), "index")
+            except (OSError, ValueError, zlib.error, crypto.CryptoError):
+                # Only a cache: without it we just read every file again.
                 self._index = {}
         return self._index
 
     def save_index(self):
-        path = os.path.join(self.dir, "index.json")
-        with open(path + ".tmp", "w") as f:
-            json.dump(self.index, f)
-        os.replace(path + ".tmp", path)
+        self._write_json(os.path.join(self.dir, "index"), "index", self.index)
 
     def put_tree(self, paths):
         """Store a list of files as one object, like a Git tree."""
@@ -226,19 +243,15 @@ class Store:
         return json.loads(data) if data else None
 
     def save_run(self, run):
-        path = os.path.join(self.dir, "runs", run["id"] + ".json")
-        with open(path + ".tmp", "w") as f:
-            json.dump(run, f, indent=1, sort_keys=True)
-        os.replace(path + ".tmp", path)
+        self._write_json(os.path.join(self.dir, "runs", run["id"]), run["id"], run)
 
     def runs(self):
         """Every saved run, newest first."""
         folder = os.path.join(self.dir, "runs")
         names = sorted(os.listdir(folder), reverse=True) if os.path.isdir(folder) else []
         for name in names:
-            if name.endswith(".json"):
-                with open(os.path.join(folder, name)) as f:
-                    yield json.load(f)
+            if not name.endswith(".tmp"):
+                yield self._read_json(os.path.join(folder, name), name)
 
     def clean(self, keep=5, grace=GRACE):
         """Forget old runs, then delete the objects that no run needs any more.
@@ -256,7 +269,7 @@ class Store:
             if last_success or counts[command] <= keep:
                 kept.append(run)
             else:
-                os.unlink(os.path.join(self.dir, "runs", run["id"] + ".json"))
+                os.unlink(os.path.join(self.dir, "runs", run["id"]))
                 dropped += 1
 
         # Mark: collect everything the remaining runs refer to.
@@ -270,12 +283,13 @@ class Store:
                     needed.update(digest for digest, _ in (self.get_tree(tree) or {}).values())
 
         # Sweep: delete the rest, unless another wy may be using it right now.
+        needed_paths = {self.object_path(digest) for digest in needed}
         deleted = freed = 0
         for folder, _, names in os.walk(os.path.join(self.dir, "objects")):
             for name in names:
                 path = os.path.join(folder, name)
                 info = os.stat(path)
-                if (os.path.basename(folder) + name not in needed
+                if (path not in needed_paths
                         and info.st_mtime <= time.time() - grace):
                     os.unlink(path)
                     deleted, freed = deleted + 1, freed + info.st_size
@@ -314,10 +328,9 @@ def save_env(store):
     for name, value in os.environ.items():
         if name in NOISY_ENV:
             continue
+        # Filed under its fingerprint, so that a run can find the value again.
         saved[name] = store.fingerprint(value)
-        if not is_secret_env(name, value):
-            # Filed under its fingerprint, so a run can find the value again.
-            store.put(os.fsencode(value), saved[name])
+        store.put(os.fsencode(value), saved[name])
     return saved
 
 
@@ -334,8 +347,9 @@ def describe(store, trace, previous=None):
             continue
         in_project = path.startswith(store.root + os.sep)
         project_file = in_project and not packages.SITE_DIR.match(path)
-        copy = (path not in owners and not is_secret_file(path)
-                and (project_file or not path.startswith(SYSTEM_ROOTS)))
+        # Outside the project, leave personal keys such as ~/.ssh/id_rsa alone.
+        copy = path not in owners and (project_file or not (
+            path.startswith(SYSTEM_ROOTS) or redact.is_secret_file(path)))
         added = store.add(path, MAX_STORED_SIZE if copy else 0)
         if added is None:
             continue  # a folder, a socket, or already deleted

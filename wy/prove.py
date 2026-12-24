@@ -8,7 +8,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
-from . import compare, sandbox, snapshot
+from . import compare, redact, sandbox, snapshot
 from .ddmin import ddmin
 
 ERROR_LINE = re.compile(
@@ -84,7 +84,7 @@ def undo(store, change, good, bad):
             return {}, {change.name: None}
         value = store.get(old)
         if value is None:
-            return "its value looks secret, so wy never saved it"
+            return "its old value was not saved"
         return {}, {change.name: os.fsdecode(value)}
 
     if change.kind == "package":
@@ -99,17 +99,18 @@ def undo(store, change, good, bad):
             if new.get(path) != [digest, executable]:
                 if not store.has(digest):
                     return "its old files were not saved"
-                edits[path] = [store.object_path(digest), executable]
+                edits[path] = [store.object_path(digest), digest, executable]
         return edits, {}
 
     if change.old_hash is None:
         return {change.name: None}, {}
     if not store.has(change.old_hash):
-        if snapshot.is_secret_file(change.name):
-            return "it looks secret, so wy never copied it"
+        if redact.is_secret_file(change.name):
+            return "it looks like a personal key outside the project, so wy never copied it"
         return "its old contents were not saved (a system file, or too large)"
     executable = good["files"][change.name].get("executable", False)
-    return {change.name: [store.object_path(change.old_hash), executable]}, {}
+    return {change.name: [store.object_path(change.old_hash), change.old_hash,
+                          executable]}, {}
 
 
 def failing_env(store, bad):
@@ -122,8 +123,8 @@ def failing_env(store, bad):
             continue
         value = store.get(wanted)
         if value is None:
-            raise ProveError(f"{name} is not set as it was in the failed run, and wy does "
-                             "not save secret values.\n     Set it again and retry.")
+            raise ProveError(f"{name} is not set as it was in the failed run, and its value "
+                             "was not saved.\n     Set it again and retry.")
         env[name] = os.fsdecode(value)
     return env
 
@@ -133,6 +134,7 @@ class Lab:
 
     def __init__(self, store, good, bad, network=False, notify=lambda text: None):
         self.bad, self.network, self.notify = bad, network, notify
+        self.key = store.box.master
         self.env = failing_env(store, bad)
         self.changes, self.undos, self.skipped = [], {}, []
         for change in compare.compare(store, good, bad):
@@ -142,11 +144,22 @@ class Lab:
             else:
                 self.changes.append(change)
                 self.undos[id(change)] = plan
+        self.secrets = self._secrets(store, compare.compare(store, good, bad))
         touched = {os.path.dirname(p) for edits, _ in self.undos.values() for p in edits}
         self.writable = [store.root, bad["cwd"], os.path.expanduser("~"),
                          "/tmp", "/var/tmp", *filter(os.path.isdir, touched)]
         self.timeout = max(20, 10 * bad["duration"])
         self.seen, self.count = {}, 0
+
+    def _secrets(self, store, changes):
+        """Every secret we know of, so that no error message can repeat one."""
+        found = {value for name, value in self.env.items()
+                 if redact.SECRET_WORD.search(name) and len(value) >= 4}
+        for change in changes:
+            for text in compare.both_versions(store, change) or ():
+                if redact.holds_secrets(change.name, text):
+                    found |= redact.secret_values(change.name, text)
+        return found
 
     def run(self, kept, repeat=False):
         """Rerun the command with only the `kept` changes in place."""
@@ -161,7 +174,7 @@ class Lab:
                 env.update(variables)
         env = {name: value for name, value in env.items() if value is not None}
         result = sandbox.run(self.bad["argv"], self.bad["cwd"], env, edits,
-                             self.writable, self.network, self.timeout)
+                             self.writable, self.network, self.timeout, self.key)
         self.count += 1
         if result.exit_code is None:
             outcome = Outcome(False, -1, f"no result after {self.timeout:.0f} seconds")

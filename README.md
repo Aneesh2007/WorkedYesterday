@@ -28,8 +28,13 @@ $ wy prove
 [wy] 8 test runs in 0.8s, 2 change(s) tested.
 ```
 
-This is a prototype. It needs Linux 5.12 or newer (or WSL 2), Python 3.8 or newer,
-`strace`, and permission to create user namespaces.
+This is a prototype. It needs:
+
+- **Ubuntu 24.04 or newer**, or another Linux with kernel 6.6 or newer, such as
+  Debian 13 or an up-to-date WSL 2. Ubuntu 22.04 is not supported.
+- Python 3.9 or newer, `strace` and OpenSSL 3.
+- Permission to create user namespaces. Ubuntu blocks this by default, and `wy`
+  shows the command that allows it.
 
 ## Install
 
@@ -79,12 +84,19 @@ New here? Start with [LEARN.md](LEARN.md).
 
 ## What is stored
 
-Everything stays in `.wy/` in your project, which ignores itself in Git. **Treat it
-as private.** It holds copies of the files your command reads, the packages it
-loads, and ordinary environment variables.
+`wy` saves the files your command reads, the packages it loads and your environment
+variables, including `.env` and passwords, because proving a cause means putting old
+values back. All of it stays in `.wy/` in your project, **encrypted** with
+AES-256-GCM. The key is in `~/.local/share/wy/key`, outside the project.
 
-Variables and files that look secret (names such as `API_TOKEN` or `.env`) are
-fingerprinted but not copied. This goes by name, so it can miss some.
+- A `.wy` folder that is copied or published by accident can't be read. Someone who
+  can already read your home folder can read both.
+- If you lose the key, delete `.wy` and record again.
+- Personal keys outside the project, such as `~/.ssh/id_rsa`, are never copied.
+
+When `wy` shows what changed, it hides the values in any file that looks as if it
+holds secrets. This is a guess and can miss some, so look before you share output.
+Your own command's output is shown unchanged.
 
 ## How safe is `wy prove`?
 

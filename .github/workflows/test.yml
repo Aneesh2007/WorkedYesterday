@@ -4,12 +4,18 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    # Ubuntu 22.04 is not supported yet. Show the result without failing the build.
+    continue-on-error: ${{ matrix.os == 'ubuntu-22.04' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-24.04]
         python: ["3.9", "3.13"]
+        include:
+          - os: ubuntu-22.04
+            python: "3.9"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -19,7 +25,9 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy strace
-          sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+          # Ubuntu 22.04 has no such setting, and does not need it
+          sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0 || true
+          uname -r
       - name: Tests
         run: bash tests/run.sh
       - name: Installs as a normal command

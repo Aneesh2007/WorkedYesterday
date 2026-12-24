@@ -1,4 +1,5 @@
 """A throwaway project with its own virtual environment, driven through bin/wy."""
+import atexit
 import os
 import shutil
 import subprocess
@@ -9,11 +10,17 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+# Use a throwaway encryption key, never the one in the real home folder.
+DATA = tempfile.mkdtemp(prefix="wy-data-")
+atexit.register(shutil.rmtree, DATA, ignore_errors=True)
+os.environ["XDG_DATA_HOME"] = DATA
+
 
 class Project:
     def create(self):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="wy-test-"))
-        self.env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]}
+        self.env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
+                    "XDG_DATA_HOME": DATA}
 
     def write(self, name, text):
         path = os.path.join(self.dir, name)

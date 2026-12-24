@@ -11,6 +11,9 @@ We start a process with a private view and change only that:
 When the process ends its view disappears, and the memory layer goes with it.
 Paths stay the same as outside, so virtual environments keep working.
 
+All of this uses kernel calls directly. The `mount` and `unshare` programs differ
+between distributions: Ubuntu 22.04's `mount` has no recursive read-only option.
+
 This file is used twice: imported by wy, and run as a script inside the namespace.
 """
 
@@ -19,6 +22,7 @@ import json
 import os
 import re
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -26,7 +30,6 @@ import zlib
 from dataclasses import dataclass
 
 OUTPUT_TAIL = 64 * 1024
-UNSHARE = "/usr/bin/unshare"  # util-linux, present on every normal distribution
 
 
 class SandboxError(Exception):
@@ -39,44 +42,42 @@ class Result:
     output: str      # the end of stdout and stderr combined
 
 
-def run(argv, cwd, env, edits, writable, network, timeout):
+def run(argv, cwd, env, edits, writable, network, timeout, key):
     """Run argv in a sandbox after applying edits.
 
-    edits maps a path to None (delete it) or to [object file, executable].
+    edits maps a path to None (delete it) or to [object file, label, executable].
+    key opens the object files, which are encrypted.
     """
     ready_read, ready_write = os.pipe()
-    with tempfile.TemporaryDirectory(prefix="wy-") as tmp:
-        spec = os.path.join(tmp, "spec.json")
-        with open(spec, "w") as f:
-            json.dump({"argv": argv, "cwd": cwd, "env": env, "edits": edits,
-                       "writable": writable, "ready": ready_write,
-                       "uid": os.getuid(), "gid": os.getgid(),
-                       "network": network}, f)
-        command = [UNSHARE, "--map-root-user", "--mount"]
-        command += [] if network else ["--net"]
-        command += [sys.executable, "-I", "-S", os.path.abspath(__file__), spec]
-        with open(os.path.join(tmp, "output"), "w+b") as output:
-            try:
-                process = subprocess.Popen(
-                    command, stdin=subprocess.DEVNULL, stdout=output,
-                    stderr=subprocess.STDOUT, pass_fds=[ready_write],
-                    start_new_session=True)
-            finally:
-                os.close(ready_write)
-            try:
-                code = process.wait(timeout)
-            except subprocess.TimeoutExpired:
-                code = None
-            finally:
-                try:  # also stops anything the command left running
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.wait()
-            with os.fdopen(ready_read) as ready:
-                started = ready.read() == "ok"
-            output.seek(max(0, output.seek(0, os.SEEK_END) - OUTPUT_TAIL))
-            text = output.read().decode("utf-8", "replace")
+    # The instructions hold the key and the environment, so they are passed in a
+    # file that exists only in memory and never reaches the disk.
+    spec = os.memfd_create("wy-spec")
+    with os.fdopen(spec, "r+b") as f, tempfile.TemporaryFile() as output:
+        f.write(json.dumps({
+            "argv": argv, "cwd": cwd, "env": env, "edits": edits, "key": key.hex(),
+            "writable": writable, "ready": ready_write, "network": network}).encode())
+        f.seek(0)
+        try:
+            process = subprocess.Popen(
+                [sys.executable, "-I", "-S", "-B", os.path.abspath(__file__), str(spec)],
+                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                pass_fds=[ready_write, spec], start_new_session=True)
+        finally:
+            os.close(ready_write)
+        try:
+            code = process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            code = None
+        finally:
+            try:  # also stops anything the command left running
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+        with os.fdopen(ready_read) as ready:
+            started = ready.read() == "ok"
+        output.seek(max(0, output.seek(0, os.SEEK_END) - OUTPUT_TAIL))
+        text = output.read().decode("utf-8", "replace")
     if not started:
         hint = ("\n\nThis system does not let ordinary users create namespaces. On Ubuntu, "
                 "allow it\nwith: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0"
@@ -87,12 +88,38 @@ def run(argv, cwd, env, edits, writable, network, timeout):
 
 # ---- Everything below runs inside the new namespace. ----
 
-MS_BIND, MS_REC = 0x1000, 0x4000
 LIBC = ctypes.CDLL(None, use_errno=True)
+CLONE_NEWNS, CLONE_NEWUSER, CLONE_NEWNET = 0x20000, 0x10000000, 0x40000000
+MS_BIND, MS_REC, MS_PRIVATE = 0x1000, 0x4000, 0x40000
+SYS_MOUNT_SETATTR = 442  # the same number on every common processor type
+AT_FDCWD, AT_RECURSIVE, ATTR_RDONLY = -100, 0x8000, 1
 
 
-def mount(*args):
-    subprocess.run(["mount", *args], check=True)
+def checked(result, what):
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, f"{what}: {os.strerror(error)}")
+
+
+def new_user_namespace(uid, gid, extra=0):
+    """Enter a user namespace in which we appear as uid and gid."""
+    outer_uid, outer_gid = os.geteuid(), os.getegid()
+    checked(LIBC.unshare(CLONE_NEWUSER | extra), "unshare")
+    for name, text in (("setgroups", "deny"),  # required before writing gid_map
+                       ("uid_map", f"{uid} {outer_uid} 1"),
+                       ("gid_map", f"{gid} {outer_gid} 1")):
+        with open(f"/proc/self/{name}", "w") as f:
+            f.write(text)
+
+
+def set_read_only(path, read_only, recursive=False):
+    """struct mount_attr is: flags to set, flags to clear, propagation, user namespace."""
+    attributes = struct.pack("4Q", ATTR_RDONLY if read_only else 0,
+                             0 if read_only else ATTR_RDONLY, 0, 0)
+    checked(LIBC.syscall(ctypes.c_long(SYS_MOUNT_SETATTR), AT_FDCWD, os.fsencode(path),
+                         ctypes.c_uint(AT_RECURSIVE if recursive else 0),
+                         attributes, ctypes.c_size_t(len(attributes))),
+            f"mount_setattr {path}")
 
 
 def overlay_roots(paths):
@@ -125,11 +152,18 @@ def isolate(writable):
     def has_mount_inside(path):
         return any(point.startswith(path.rstrip("/") + "/") for point in points)
 
-    mount("--make-rprivate", "/")
-    mount("-o", "remount,bind,ro=recursive", "/")
-    mount("-o", "remount,bind,rw", "/proc")
-    mount("-t", "tmpfs", "tmpfs", "/dev/shm")
+    syscall_mount("none", "/", None, MS_REC | MS_PRIVATE)
+    set_read_only("/", True, recursive=True)
+    set_read_only("/proc", False)
+    syscall_mount("tmpfs", "/dev/shm", "tmpfs", 0)
     layers = tempfile.mkdtemp(dir="/dev/shm")
+    try:
+        os.setxattr(layers, "user.wy", b"1")
+    except OSError:
+        # The overlay would still mount, but replacing a deleted folder would
+        # fail inside it, and that could be mistaken for the command failing.
+        raise RuntimeError("this kernel is too old: wy prove needs Linux 6.6 or newer "
+                           f"(this is {os.uname().release})")
 
     for root, handle in zip(roots, handles):
         real = f"/proc/self/fd/{handle}"
@@ -186,13 +220,11 @@ def syscall_mount(source, target, kind, flags, options=None):
     """Call the kernel directly; starting /bin/mount for each folder is slow."""
     def text(value):
         return None if value is None else os.fsencode(value)
-    if LIBC.mount(text(source), text(target), text(kind),
-                  ctypes.c_ulong(flags), text(options)) != 0:
-        error = ctypes.get_errno()
-        raise OSError(error, f"mount: {os.strerror(error)}", target)
+    checked(LIBC.mount(text(source), text(target), text(kind),
+                       ctypes.c_ulong(flags), text(options)), f"mount {target}")
 
 
-def apply(edits, roots):
+def apply(edits, roots, box):
     # Deletions first, in case a folder is being replaced by a file.
     for path, target in sorted(edits.items(), key=lambda e: e[1] is not None):
         folder = os.path.realpath(os.path.dirname(path))
@@ -209,10 +241,10 @@ def apply(edits, roots):
                 os.rmdir(folder)
                 folder = os.path.dirname(folder)
             continue
-        source, executable = target
+        source, label, executable = target
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(source, "rb") as f:
-            data = zlib.decompress(f.read())
+            data = zlib.decompress(box.open(f.read(), label))
         with open(path, "wb") as f:
             f.write(data)
         os.chmod(path, 0o755 if executable else 0o644)
@@ -234,28 +266,39 @@ def enable_loopback():
     """A new network namespace has localhost, but switched off."""
     import fcntl
     import socket
-    import struct
     SIOCSIFFLAGS, IFF_UP = 0x8914, 1
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         fcntl.ioctl(s, SIOCSIFFLAGS, struct.pack("16sH14x", b"lo", IFF_UP))
 
 
 def main():
-    with open(sys.argv[1]) as f:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from wy import crypto
+    with os.fdopen(int(sys.argv[1])) as f:  # closed here, so the command never sees it
         spec = json.load(f)
-    ready = spec["ready"]
+    uid, gid = os.geteuid(), os.getegid()
+    # Changing mounts needs root, so look like root inside a private namespace.
+    new_user_namespace(0, 0, CLONE_NEWNS | (0 if spec["network"] else CLONE_NEWNET))
     roots = isolate(spec["writable"])
-    apply(spec["edits"], roots)
+    apply(spec["edits"], roots, crypto.Box(bytes.fromhex(spec["key"])))
     if not spec["network"]:
         enable_loopback()
     os.chdir(spec["cwd"])  # step into the overlay; we were still beneath it
-    os.write(ready, b"ok")
-    os.close(ready)
-    # Setting up needed us to look like root. Now become the real user again.
-    os.execve(UNSHARE, ["unshare", "--user", f"--map-user={spec['uid']}",
-                        f"--map-group={spec['gid']}", "--", *spec["argv"]],
-              spec["env"])
+    new_user_namespace(uid, gid)  # and become the real user again
+    # Python ignores these signals, and a program we start would inherit that.
+    for name in (signal.SIGPIPE, signal.SIGXFSZ):
+        signal.signal(name, signal.SIG_DFL)
+    os.write(spec["ready"], b"ok")
+    os.close(spec["ready"])
+    try:
+        os.execvpe(spec["argv"][0], spec["argv"], spec["env"])
+    except OSError as error:
+        print(f"{spec['argv'][0]}: {error.strerror}", flush=True)
+        os._exit(127)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except RuntimeError as error:  # our own explanations need no traceback
+        sys.exit(str(error))

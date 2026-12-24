@@ -73,6 +73,7 @@ def run_traced(argv):
             "-f",               # follow child processes
             "-y",               # print the path behind every file descriptor
             "-qq",              # no attach/exit chatter
+            "-s", "0",          # leave out arguments, which may hold passwords
             "--seccomp-bpf",    # only stop the program on calls we listed
             "-e", "signal=none",
             "-e", "trace=" + ",".join("?" + name for name in TRACED),

@@ -117,11 +117,11 @@ everything on each run would waste space, so we use **content addressing**.
 
 A **hash function** such as SHA-256 turns any data into a 64-character
 fingerprint. The same data always gives the same fingerprint. Change one byte
-and you get a completely different one. We use the fingerprint as the file name:
+and you get a completely different one. We file each object under its fingerprint:
 
 ```
-.wy/objects/3f/a91c...      the contents, compressed
-.wy/runs/2026...json        "config.json had hash 3fa91c..."
+.wy/objects/3f/a91c...      the contents, compressed and encrypted
+.wy/runs/2026...            "config.json had hash 3fa91c...", also encrypted
 ```
 
 This gives us two things:
@@ -145,20 +145,50 @@ that looks valid.
 
 ### Keeping secrets safe
 
-Proving a cause means putting old values back, so `wy` stores ordinary
-environment variables. Some hold passwords, though. If a name contains something
-like `TOKEN`, `KEY` or `PASS`, or the value has a password in a URL, we store only
-a fingerprint. This is a guess based on names, so a secret in a variable called
-`FOO` would be saved. Treat `.wy` as private.
+**Files: `wy/crypto.py` and `wy/redact.py`**
 
-Is a plain hash a good enough fingerprint? No. Someone who steals the hash of a short password
-can hash millions of guesses until one matches.
+The first version had a real leak. A password in `settings.ini` was printed on the
+screen and saved in `.wy` in plain text, because only files with secret-looking
+*names*, such as `.env`, were protected. And because `.env` was never saved, a
+change to it could not be proven.
 
-We use an **HMAC**, which is a hash that also mixes in a random secret key.
-Without the key file, nobody can test a guess. Somebody who steals the whole
-`.wy` folder gets the key too, so this protects a leaked run file, not a stolen
-folder. Files that look secret, such as `.env`, are hashed but never copied.
-That hash isn't keyed, which is worth improving.
+Both problems came from one mistake: trusting a guess about what is secret. There
+are two places to protect, and they need different answers.
+
+**Storage: encrypt everything, guess nothing.** Every object, run and index is
+encrypted, so it doesn't matter whether we recognise a password. Nothing needs to
+be left out, which is why `.env` changes can now be proven.
+
+- The cipher is **AES-256-GCM** from OpenSSL. Never invent your own cipher. GCM
+  also adds a tag that reveals tampering.
+- The key is in `~/.local/share/wy/key`, **outside** the project. If it were in
+  `.wy`, anyone who copied the folder would get the lock and the key together.
+- Object names are an **HMAC**, a hash mixed with the key. With a plain hash,
+  someone holding the folder could hash millions of guessed passwords and look
+  for a matching file name.
+- The sandbox gets the key through a **memfd**, a file that exists only in memory.
+
+What this protects: a `.wy` folder that is copied, synced, zipped or published by
+accident. What it does not: someone already logged in as you, who can read the key
+and your real `.env` as well.
+
+**The screen: guess, but fail closed.** A diff has to be readable, so here we must
+guess. The rule is to hide too much rather than too little. If any part of a config
+file looks secret, all of its values are hidden and only names are shown:
+
+```
+file settings.ini: modified
+  line 2: password changed
+  (values hidden: this file may hold secrets)
+```
+
+The whole file is judged, not each line, because a value can sit on a different
+line from its name, as in a YAML list or a CSV column. Known secrets are also cut
+out of the error messages that `wy prove` prints.
+
+It is still a guess. In source code, `connect("bob", "hunter2")` has no telling
+word, so a change to that line would be shown. And `wy run` never alters your own
+program's output, so a program that prints its password still does.
 
 **Try it.** Run the same passing command twice, and count the files in
 `.wy/objects` after each run. Why does the number stay the same?
@@ -360,7 +390,7 @@ environments have their full path written inside their scripts, so they break.
 
 **Namespaces.** Linux can give a process its own private view of part of the
 system. A **mount namespace** is a private view of which folders appear where.
-Containers such as Docker are built from these. `unshare --mount` starts one.
+Containers such as Docker are built from these. The kernel call `unshare` starts one.
 
 Normally only root may do this. A **user namespace** lets an ordinary user look
 like root inside the private view, with no extra power outside it. After setting
@@ -388,6 +418,12 @@ services through socket files, such as Docker or a local database.
 
 ### Bugs that only real runs revealed
 
+- On Ubuntu 22.04 every sandbox test failed. We ran the `mount` program with
+  `ro=recursive`, an option its older version lacks. Imitating that version made
+  exactly 16 tests fail. Now `wy` calls the kernel directly, so it doesn't matter
+  which `mount` is installed. An unmodified 22.04 has a second problem: its kernel
+  (5.15) can't mark a replaced folder in a memory overlay. That needs Linux 6.6,
+  so `wy` checks first and says so, rather than giving a wrong answer.
 - WSL mounts `/tmp/.X11-unix` inside `/tmp`, and the kernel refuses to overlay a
   folder that contains another mount. We overlay each subfolder instead.
 - `/tmp` is shared. Another program deleted a folder between our listing it and
@@ -429,10 +465,10 @@ impossible.
 
 ### What we can't undo
 
-`wy` never stores secrets, so it can't put an old one back. If the command passes
-while the changed secret stays in place, the secret is innocent. If it doesn't,
-`wy` names the secret as the remaining suspect. Elimination still tells us
-something.
+`wy` never copies system files or personal keys such as `~/.ssh/id_rsa`, so it can't
+put an old one back. If the command passes while the changed file stays in place,
+that file is innocent. If it doesn't, `wy` names the file as the remaining suspect.
+Elimination still tells us something.
 
 ### Does it work? The benchmark
 
@@ -450,7 +486,7 @@ hidden among 3 to 40 harmless changes:
 | Two separate causes | 5 | 0 | 5 | 18 |
 | **All** | **50** | **3** | **50** | **11.5** |
 
-Median time to a proof was 1.1 seconds. With two or more changes the minimum is 8: four
+Median time to a proof was 1.4 seconds. With two or more changes the minimum is 8: four
 controls, one search test, one check that nothing else is wrong and two
 confirmations.
 
@@ -548,10 +584,11 @@ explain the failure you get.
 ## What the tool cannot do yet
 
 - **Undo system files, very large files or a new Python version.** It says so.
-- **Undo secrets**, because it doesn't store them.
+- **Undo personal keys outside the project**, such as `~/.ssh/id_rsa`. It never copies them.
 - **See outside your machine.** Remote APIs and databases are invisible.
 - **Notice a different command.** `pytest` and `pytest -v` have separate histories.
-- **Run without Linux.** It needs Linux or WSL.
+- **Run on older systems.** It needs Linux 6.6 or newer: Ubuntu 24.04, Debian 13 or an
+  up-to-date WSL 2.
 
 ## How much `wy run` slows a command down
 
@@ -572,7 +609,7 @@ Answer each one aloud, then check the lesson.
 1. Why trace system calls instead of asking pip what is installed? (1, 4)
 2. Why is a file that doesn't exist an input? (2)
 3. Why not compare the two traces directly? (5)
-4. Why HMAC and not plain SHA-256 for environment variables? (3)
+4. Why name objects by HMAC and not plain SHA-256? Where is the key, and why? (3)
 5. When does halving fail, and which ddmin step rescues it? (6)
 6. What does 1-minimal mean, and why not find the true minimum? (6)
 7. How can an ordinary user build a sandbox without root? (7)
