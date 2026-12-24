@@ -346,12 +346,13 @@ def main():
     # Changing mounts needs root, so look like root inside private namespaces.
     new_user_namespace(0, 0, CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWIPC
                        | (0 if spec["network"] else CLONE_NEWNET))
+    die_with_parent()
     # Only children enter the new process namespace. The first one is its "init":
     # when it ends, the kernel stops everything the command left running.
     init = os.fork()
     if init:
         os._exit(exit_code_of(init))
-    LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGKILL)  # end with wy if it runs out of time
+    die_with_parent()
     roots = isolate(spec["writable"], private=not spec["network"])
     apply(spec["edits"], {*spec["keep"], *roots}, roots, crypto.Box(bytes.fromhex(spec["key"])))
     if not spec["network"]:
@@ -372,6 +373,11 @@ def main():
     except OSError as error:
         print(f"{spec['argv'][0]}: {error.strerror}", flush=True)
         os._exit(127)
+
+
+def die_with_parent():
+    """Without this, a rerun would go on for ever when wy itself is killed."""
+    LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
 
 
 def exit_code_of(child):

@@ -5,11 +5,13 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 
-from harness import ProjectTest
+from harness import ROOT, ProjectTest
 from wy.tracer import find_strace
 
 ASK = """\
@@ -111,6 +113,29 @@ class IsolationTest(ProjectTest):
         for pid in left.split():
             os.kill(int(pid), signal.SIGKILL)
         self.assertEqual(left, "")
+
+    def test_command_stops_when_wy_is_killed(self):
+        self.write("wait.sh", "")
+        self.break_config(". ./wait.sh")
+        name = f"sleep 44{os.getpid()}"
+        self.write("wait.sh", f"exec {name}\n")
+
+        def running():
+            return subprocess.run(["pgrep", "-f", f"^{name}"], capture_output=True).stdout
+        process = subprocess.Popen([sys.executable, os.path.join(ROOT, "bin/wy"), "prove"],
+                                   cwd=self.dir, env=self.env, stderr=subprocess.DEVNULL)
+        while not running() and process.poll() is None:
+            time.sleep(.05)
+        process.kill()
+        process.wait()
+        for _ in range(40):
+            if not running():
+                break
+            time.sleep(.05)
+        left = running()
+        for pid in left.split():
+            os.kill(int(pid), signal.SIGKILL)
+        self.assertEqual(left, b"")
 
     def test_sockets_the_command_makes_itself_still_work(self):
         self.write("own.py", """\
