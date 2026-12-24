@@ -77,11 +77,13 @@ def looks_random(value):
     while in random text letters, capitals and digits keep changing places."""
     if not (re.search(r"\d", value) and re.search(r"[A-Za-z]", value)):
         return False
-    pieces = re.findall(r"[A-Z]?[a-z]+|[A-Z]+|\d+", value)
-    if sum(map(len, pieces)) < 2.9 * len(pieces):
+    if "/" in value and any(len(part) >= 20 and looks_random(part)
+                            for part in value.split("/")):
         return True
-    return "/" in value and any(len(part) >= 20 and looks_random(part)
-                                for part in value.split("/"))
+    if value.startswith("/") and value.count("/") > 2:
+        return False  # a path; only a long name in it could be a key
+    pieces = re.findall(r"[A-Z]?[a-z]+|[A-Z]+|\d+", value)
+    return sum(map(len, pieces)) < 2.9 * len(pieces)
 
 
 def holds_key(text):
