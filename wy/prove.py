@@ -17,12 +17,15 @@ ERROR_LINE = re.compile(
     r"^(?:E\s+)?((?:\w+\.)*\w*(?:Error|Exception|Exit|Interrupt)\b.*)$")
 # The parts of pytest's output that say which test failed, and why.
 PYTEST_SUMMARY = re.compile(r"^=+ short test summary info =+$")
-PYTEST_FAILED = re.compile(r"^(?:FAILED|ERROR) (.+?)(?: - (.*))?$")
+PYTEST_FAILED = re.compile(r"^(?:FAILED|ERROR) ([^\[]+?(?:\[.*?\])?)(?: - (.*))?$")
 PYTEST_SECTION = re.compile(r"^_+ (.*[^_ ].*) _+$")
 ERROR_TYPE = re.compile(r"((?:\w+\.)*\w*(?:Error|Exception|Exit|Interrupt))\b")
 # Errors that come from the sandbox: files on an overlay cannot do everything.
 SANDBOX_LIMIT = re.compile("Invalid cross-device link|Device or resource busy|"
                            "Value too large for defined data type|Bad owner or permissions")
+# Errors that come from being cut off.
+NO_CONNECTION = re.compile("refused|unreachable|resol(?:ve|ution)|not known|connect|getaddrinfo",
+                           re.I)
 MAX_COMBINED = 6  # changes of which we try every combination
 
 
@@ -50,6 +53,7 @@ class Outcome:
 class Cause:
     changes: list
     failure: tuple  # the (test, message) they lead to
+    others: list = field(default_factory=list)  # part of this failure, but not to blame
     fixes: list = field(default_factory=list)  # changes that are enough to undo alone
 
     @property
@@ -211,9 +215,12 @@ def undo(store, change, good, bad):
         return "its old contents were not saved (a system file, or too large)"
     old = change.entry
     # Write to the file itself. Replacing a link by a file would be another change.
+    # Keep its date, or make would take it for newer than what was built from it. But if
+    # the failing run built something, that must be built again.
+    date = None if bad.get("written") else old.get("mtime")
     return {old.get("real", change.name): [
         "file", old.get("mode", 0o644), store.object_path(change.old_hash),
-        change.old_hash, old.get("mtime")]}, {}
+        change.old_hash, date]}, {}
 
 
 def failing_env(store, bad):
@@ -337,6 +344,7 @@ def prove(lab):
         return verdict("different", failing[-1])
     if lab.cut_off:
         return verdict("services", services=lab.cut_off)
+    services = [] if lab.network else lab.bad.get("services", [])
     passing = [lab.run([], repeat=True) for _ in range(2)]
     if not any(o.passed for o in passing):
         return verdict("unrestorable", passing[-1])
@@ -344,6 +352,9 @@ def prove(lab):
         return verdict("flaky")
     lab.usual.update(without_numbers(line.rstrip()) for o in passing
                      for line in o.output.splitlines())
+    # The last success used these services as well, and passes without them.
+    if services and any(NO_CONNECTION.search(line) for line in unusual(lab, failing[0])):
+        return verdict("services", services=services)
 
     # How can we recognise a failure? Use the strictest way in which identical runs agree.
     for same in (same_message, same_type, same_test, same_exit_code):
@@ -359,6 +370,12 @@ def prove(lab):
     return verdict("flaky")
 
 
+def unusual(lab, outcome):
+    """The lines that are not printed on success."""
+    return [line for line in outcome.output.splitlines()
+            if without_numbers(line.rstrip()) not in lab.usual]
+
+
 def find_causes(lab, same, failing):
     """Chase one failure at a time, until the command passes."""
     def matching(result, failure, code):
@@ -370,8 +387,7 @@ def find_causes(lab, same, failing):
     causes, remaining = [], by_evidence(lab.changes, failing[0].output)
     repeated = failing[0]
     while not (target := lab.run(remaining)).passed:
-        if any(SANDBOX_LIMIT.search(line) for line in target.output.splitlines()
-               if without_numbers(line.rstrip()) not in lab.usual):
+        if any(map(SANDBOX_LIMIT.search, unusual(lab, target))):
             raise GiveUp("limited", target)
         # Several tests may fail for different reasons. Chase one failure; the
         # others get their turn when this one is fixed. Skip those that come and go.
@@ -414,16 +430,17 @@ def drop_innocent(lab, causes):
         changes = cause.changes
         if not any(id(c) in needed for c in changes):
             continue
-        # Several changes may be needed to cause a failure while undoing one is enough
-        # to fix it: a new pydantic needs a new pydantic-core, but putting the old
-        # pydantic back is a complete repair. Name both, unless the other one only
-        # changed the wording of the message.
+        # Several changes may be needed for a failure while undoing one is enough to fix
+        # it: a new pydantic needs a new pydantic-core, but putting the old pydantic back
+        # is a complete repair. Then the other is not a cause. Mention it, unless it
+        # clearly changed only the wording of the message.
         for change in cause.changes:
             rest = [c for c in changes if c is not change]
             if id(change) not in needed and any(
                     similar(cause.failure, f) for f in lab.run(rest).failures):
                 changes = rest
-        kept.append(Cause(changes, cause.failure))
+        kept.append(Cause([c for c in changes if id(c) in needed], cause.failure,
+                          [c for c in changes if id(c) not in needed]))
     if not lab.fixed_by([c for cause in kept for c in cause.changes]):
         kept = [Cause(repairs[0], causes[0].failure)]
     for cause in kept:
@@ -451,7 +468,8 @@ def confirm(lab, causes):
             [c for cause in causes for c in cause.changes], repeat=True):
         raise GiveUp("flaky")
     for cause in causes:
-        if not lab.run(cause.changes).passed and lab.run(cause.changes, repeat=True).passed:
+        kept = cause.changes + cause.others
+        if not lab.run(kept).passed and lab.run(kept, repeat=True).passed:
             raise GiveUp("flaky")
 
 

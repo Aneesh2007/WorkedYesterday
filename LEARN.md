@@ -262,7 +262,8 @@ compiled file). The lesson is that when you translate one name into another, you
 should ask which facts still belong to the original.
 `test_edited_module_that_was_loaded_from_cache` now protects this.
 
-**Try it.** Change `path` back to `traced_path` in `take`, then run
+**Try it.** In `describe` in `wy/snapshot.py`, change `path in trace.modified_inputs` back to
+`traced_path in trace.modified_inputs`, then run
 `wsl bash tests/run.sh` and watch that test fail. Undo it afterwards.
 
 ---
@@ -316,7 +317,10 @@ An experiment is only worth something if "undone" is what really was there befor
 - A file reached through a symbolic link is put back where it really is. We once
   replaced the link by a file, which was a new change that nobody had made.
 - A restored file gets its old date. `make` compares dates, so with a new one it
-  would rebuild things that it left alone before.
+  would rebuild things that it left alone before. There is one exception. If the failing
+  run built something, such as a program from your broken source, the restored source
+  must look *newer* than that, or `make` keeps the broken program. We first gave every file
+  its old date, and that made the most ordinary `make` project impossible to prove.
 - If a folder was replaced by something else, an empty folder is not the old one. When we
   don't have the contents, we say that we can't undo it.
 
@@ -550,7 +554,7 @@ real folder survives.
 
 Then open `isolate` in `wy/sandbox.py`, change `if private:` to `if False:` where the
 folders in `/` are added, and run `python3 tests/test_prove_isolation.py` with
-`PYTHONPATH=.:tests`. Which test fails, and which folders does it list? Undo it
+`PYTHONPATH=.:tests`. Which tests fail, and which folders does the first one list? Undo it
 afterwards.
 
 ---
@@ -596,7 +600,8 @@ Both are fine, but while `wy` tests other things it undoes only one of them, and
 fails. If the message looks like the real one, such as "Build failed", an innocent file
 is blamed. So at the end `drop_innocent` takes everything it was about to blame and
 looks for the smallest part that repairs the command. It tries every combination of up
-to 6 changes. What isn't needed for the repair is not named.
+to 6 changes. What isn't needed for the repair is not called a cause. If it changes *how*
+the command fails, it is mentioned on its own line.
 
 **5. Confirmation.** A flaky command can pass the checks by luck, so the deciding
 tests run once more at the end. This makes a wrong answer less likely, not
@@ -614,7 +619,7 @@ starts again with a looser rule: the same type of error, then the same test, and
 end only the same exit code.
 
 **Try it.** In `prove` in `wy/prove.py`, remove `same_message` from the `for` loop, so that
-failures are compared by test name only. Run `tests/test_failures.py`. Which test fails, and what
+failures are compared by the type of error and the test only. Run `tests/test_failures.py`. Which test fails, and what
 does `wy` blame now?
 
 Then put it back, and make `prove` skip `drop_innocent` (use `all_needed = True`). Run
@@ -697,13 +702,20 @@ be present for this failure?" and correctly answers with all three. A person ask
 
 In logic terms, the three together are **sufficient** to cause the failure, and
 undoing `pydantic` is **sufficient** to fix it. So after ddmin finishes, `wy` tries
-undoing each member alone and marks the ones that repair everything:
+undoing each member alone. Only what needs undoing is called the cause:
 
 ```
-package pydantic-core: installed 2.27.0
-package pydantic: 1.10.21 -> 2.10.0   <- undoing only this fixes it
-package annotated-types: installed 0.8.0
+PROVEN CAUSE
+  package pydantic: 1.10.21 -> 2.10.0   <- undoing only this fixes it
+These change how it fails, but need not be undone:
+  package pydantic-core: installed 2.27.0
+  package annotated-types: installed 0.8.0
 ```
+
+`wy` used to say "these cause it together" about all three. That was wrong in a way we only
+saw later. If a command prints a version file and then fails for another reason, changing
+that file changes the last line of the output, which is all `wy` has to recognise the
+failure by. The innocent file then stood in the list of causes.
 
 ### A result can look like a cause
 
@@ -766,7 +778,9 @@ explain the failure you get.
 - **See outside your machine.** Remote APIs and databases are invisible.
 - **Know the message of the recorded failure.** `wy run` doesn't keep the output, so `wy
   prove` can compare only the exit code. If the sandbox breaks a command in its own way
-  with the same exit code, and hides the reason, the proof can be wrong.
+  with the same exit code, and hides the reason, the proof can be wrong. A command that
+  looks for another running program with `pgrep` is an example.
+- **Repeat what you typed or piped into a command.** In an experiment the input is empty.
 - **Notice a different command.** `pytest` and `pytest -v` have separate histories.
 - **Prove anything on an older kernel.** That needs Linux 6.6 or newer (`uname -r`).
 
@@ -795,5 +809,5 @@ Answer each one aloud, then check the lesson.
 7. How can an ordinary user build a sandbox without root? (7)
 8. An experiment fails with a different error. What should you conclude? (8)
 9. Your benchmark says 50 out of 50. Why should I not be impressed? (8)
-10. ddmin named three packages, but one was enough to fix it. Is ddmin wrong? (9)
+10. ddmin found three packages, but one was enough to fix it. Is ddmin wrong? (9)
 11. Why may an unreferenced object still be unsafe to delete? (10)

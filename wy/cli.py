@@ -145,8 +145,8 @@ def explain(store, verdict, network, secrets):
             f"(exit code {verdict.outcome.exit_code})")
         say(f"     Something changed since then, or it cannot run in a sandbox{offline}.")
     elif verdict.status == "services":
-        say("\n[wy] NOT PROVEN. The failed run used services that the sandbox cuts off, and the")
-        say("     last success did not, so an experiment could fail for that reason alone:")
+        say("\n[wy] NOT PROVEN. The failed run used services that the sandbox cuts off, so an")
+        say("     experiment could fail for that reason alone:")
         for name in verdict.services[:5]:
             say(f"       {redact.text(name)}")
         say("     Try: wy prove --network")
@@ -164,8 +164,10 @@ def explain(store, verdict, network, secrets):
         many = f" {number} of {len(verdict.causes)}" if len(verdict.causes) > 1 else ""
         together = " (these cause it together)" if len(cause.changes) > 1 else ""
         say(f"\n[wy] PROVEN CAUSE{many}{together}")
-        for change in cause.changes:
-            enough = "" if len(cause.changes) == 1 or change not in cause.fixes else (
+        for change in cause.changes + cause.others:
+            if cause.others and change is cause.others[0]:
+                say("     These change how it fails, but need not be undone:")
+            enough = "" if not cause.others + cause.changes[1:] or change not in cause.fixes else (
                 "   <- undoing only this fixes it" if len(verdict.causes) == 1 else
                 "   <- undoing only this is enough for this cause")
             say(f"       {describe(change, store.root)}{enough}")

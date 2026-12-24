@@ -3,6 +3,7 @@ import os
 import shutil
 import socket
 import subprocess
+import threading
 import time
 import unittest
 
@@ -92,6 +93,12 @@ class HonestProofTest(ProjectTest):
         self.case("cat source >/dev/null; [ source -nt made ] && echo good > made\n"
                   "grep -q good made\n", change, "file made: modified")
 
+    def test_result_that_the_failing_run_built_itself(self):
+        # The normal cycle with make: the restored source must be newer than the program.
+        self.write("source", "good\n")
+        self.case("[ made -nt source ] || cp source made; grep -q good made\n",
+                  lambda: self.write("source", "evil\n"), "file source: modified")
+
     # A file was called new although it had been there all along.
 
     def test_old_file_read_only_by_the_failing_run(self):
@@ -161,6 +168,21 @@ class HonestProofTest(ProjectTest):
         self.case('grep -q good conf || { echo "Error in $(cat banner)"; exit 1; }; cat banner\n',
                   change, "file conf: modified")
 
+    def test_change_that_only_words_the_message_is_not_a_cause(self):
+        self.write("version", "one two\n")
+        self.write("conf", "good\n")
+
+        def change():
+            self.write("version", "six four\n")
+            self.write("conf", "evil\n")
+        report = self.case("cat version; grep -q good conf\n", change,
+                           "file conf: modified", "file version: modified")
+        self.assertNotIn("together", report)
+        causes, others = report.split("need not be undone:")
+        self.assertIn("file conf: modified", causes)
+        self.assertNotIn("file version", causes)
+        self.assertIn("Proof: undoing only this makes", others)
+
     def test_message_in_random_order(self):
         self.write("conf", "good\n")
         for name in "abcd":
@@ -212,6 +234,34 @@ class HonestProofTest(ProjectTest):
             self.assertIn("NOT PROVEN", report)
             self.assertIn(f"127.0.0.1:{port}", report)
             self.assertIn("leads to: the row is missing", self.prove("--network"))
+
+    def test_service_that_both_runs_used(self):
+        self.write("app.py", "import socket, sys\ntry:\n"
+                             "    s = socket.create_connection(('127.0.0.1', int(sys.argv[1])))\n"
+                             "except OSError:\n    sys.exit(0)\n"
+                             "sys.exit(s.recv(9) != b'good')\n")
+        answer = [b"good"]
+        with socket.create_server(("127.0.0.1", 0)) as service:
+            def serve():
+                while True:
+                    try:
+                        client, _ = service.accept()
+                    except OSError:
+                        return
+                    client.sendall(answer[0])
+                    client.close()
+            threading.Thread(target=serve, daemon=True).start()
+            port = str(service.getsockname()[1])
+            self.passes("python3", "app.py", port)
+            with open(self.path("app.py")) as f:
+                text = f.read()
+            self.write("app.py", text.replace("    sys.exit(0)", "    raise"))
+            answer[0] = b"evil"  # the true cause
+            self.fails("python3", "app.py", port)
+            report = self.prove()
+            service.shutdown(socket.SHUT_RDWR)
+        self.assertNotIn("PROVEN CAUSE", report)
+        self.assertIn(f"127.0.0.1:{port}", report)
 
     def test_own_server_needs_no_network(self):
         self.write("conf", "off\n")

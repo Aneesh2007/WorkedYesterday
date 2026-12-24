@@ -155,8 +155,8 @@ unchanged.
 
 ## How safe is `wy prove`?
 
-It reruns your command several times. It protects against accidents, not against
-malicious programs.
+It reruns your command several times, with empty input. It protects against accidents, not
+against malicious programs.
 
 Without `--network`:
 
@@ -168,6 +168,9 @@ Without `--network`:
 - **Not blocked:** hardware in `/dev` that your user may open, such as a serial port or
   a GPU, and connections between a virtual machine and its host (`AF_VSOCK`).
 - A disk that doesn't allow overlays looks empty to the command.
+- A proof can be wrong if the sandbox itself makes the command fail, with the same exit
+  code and without saying why. An example is a command that looks for another running
+  program. Check that the "leads to" line shows the error that you saw.
 
 Under WSL, reruns never start Windows programs, because no Linux sandbox can hold them.
 

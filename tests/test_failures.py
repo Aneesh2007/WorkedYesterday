@@ -103,6 +103,13 @@ class SeveralFailuresTest(ProjectTest):
         self.fails("python3", "-B", "pytest.py")
         return self.prove()
 
+    def test_name_of_a_test_with_a_dash_in_it(self):
+        self.assertEqual(failures(SUMMARY + "FAILED t.py::test_p[a - b] - ValueError: no [x] - y"),
+                         [("t.py::test_p[a - b]", "ValueError: no [x] - y")])
+        self.assertEqual(failures(SUMMARY + "FAILED t.py::test_p[a] - assert [1] == [2]"),
+                         [("t.py::test_p[a]", "assert [1] == [2]")])
+        self.assertEqual(failures(SUMMARY + "ERROR t.py"), [("t.py", "")])
+
     def test_two_tests_with_their_own_causes(self):
         report = self.suite("def test_a(): assert read('a') == 'old', 'a changed'\n"
                             "def test_b(): assert read('b') == 'old', 'b changed'\n")

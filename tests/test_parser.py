@@ -87,6 +87,23 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(t.found, {"/w/marker"})
         self.assertEqual(t.writes, {"/w/own"})
 
+    def test_services_outside_the_command(self):
+        t = trace('''
+1   openat(AT_FDCWD</w>, "x", O_RDONLY) = 3</w/x>
+1   socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC, IPPROTO_IP) = 3<socket:[7]>
+1   connect(3<socket:[7]>, {sa_family=AF_INET, sin_port=htons(80), sin_addr=inet_addr("8.8.8.8")}, 16) = 0
+1   connect(3<socket:[7]>, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("10.0.0.1")}, 16) = 0
+1   connect(4<socket:[8]>, {sa_family=AF_INET, sin_port=htons(5432), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+1   connect(4<socket:[8]>, {sa_family=AF_INET, sin_port=htons(81), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 ECONNREFUSED (Connection refused)
+1   connect(5<socket:[9]>, {sa_family=AF_UNIX, sun_path="/run/db.sock"}, 110) = 0
+1   connect(5<socket:[9]>, {sa_family=AF_UNIX, sun_path="/run/nscd/socket"}, 110) = 0
+1   bind(6<socket:[10]>, {sa_family=AF_UNIX, sun_path="own.sock"}, 110) = 0
+1   connect(5<socket:[9]>, {sa_family=AF_UNIX, sun_path="/w/own.sock"}, 110) = 0
+1   bind(6<socket:[11]>, {sa_family=AF_INET6, sin6_port=htons(8000), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "::", &sin6_addr), sin6_scope_id=0}, 28) = 0
+1   connect(5<socket:[12]>, {sa_family=AF_INET6, sin6_port=htons(8000), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "::1", &sin6_addr), sin6_scope_id=0}, 28) = 0
+''')
+        self.assertEqual(t.services, {"10.0.0.1:53", "127.0.0.1:5432", "/run/db.sock"})
+
     def test_kernel_views_are_ignored(self):
         t = trace('1   openat(AT_FDCWD</w>, "/proc/self/maps", O_RDONLY) = 3</proc/1/maps>')
         self.assertEqual(t.reads, set())
