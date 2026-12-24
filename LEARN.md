@@ -262,6 +262,16 @@ So we take each input of the good run and check it against **the disk now**:
 - The file is gone: it was deleted.
 - It was missing and now exists: it appeared.
 
+- The contents are the same, but you may no longer use it. After `chmod -x t.sh`,
+  running `./t.sh` gives "Permission denied" although not one byte changed. The
+  snapshot had saved the executable bit from the start, and `compare.py` never looked
+  at it. Saving a fact is useless if nothing reads it.
+
+For permissions we ask "may I still read, write or run this?" and don't compare the
+permission numbers. Git, zip files and other people's settings turn 644 into 664 all
+the time, and that breaks nothing. We also ask only about what the command needed: a
+file that lost its "run" permission matters only if the command ran it.
+
 The bad run may also open files that the good run never did. Python, for
 example, may open source files to print an error message. We report such a file
 only if it changed after the last success, which we learn from its **ctime**.
@@ -287,8 +297,11 @@ already in its memory and no system call is needed. Instead, we search your
 project files for the variable's name. That misses variables read only by a
 library.
 
-**Try it.** In `_file_change`, a changed file outside the project scores 50. Think
-of a real failure where that is too low, and one where it is too high.
+**Try it.** Make a script `t.sh`, run it with `wy run ./t.sh`, then try `chmod -x t.sh`
+and `chmod g+w t.sh` in turn. Predict what `wy` says each time.
+
+Then look at `_file_change`, where a changed file outside the project scores 50.
+Think of a real failure where that is too low, and one where it is too high.
 
 ---
 

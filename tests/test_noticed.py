@@ -49,6 +49,41 @@ class NoticedTest(ProjectTest):
         self.broken_by(change, '[ "$(readlink current)" = v1 ]',
                        "file current: was a link to v1, now a link to v2")
 
+    def test_program_that_may_no_longer_run(self):
+        self.write("t.sh", "#!/bin/sh\necho hi\n")
+        os.chmod(self.path("t.sh"), 0o755)
+        self.broken_by(lambda: os.chmod(self.path("t.sh"), 0o644), "./t.sh",
+                       "file t.sh: can no longer be run (permissions changed)")
+
+    def test_command_that_no_longer_starts(self):
+        self.write("t.sh", "#!/bin/sh\necho hi\n")
+        os.chmod(self.path("t.sh"), 0o755)
+        self.passes("./t.sh")
+        os.chmod(self.path("t.sh"), 0o644)
+        self.assertTopSuspect(self.fails("./t.sh"), "file t.sh: can no longer be run")
+        self.assertProven(self.prove(), "file t.sh: can no longer be run")
+        os.unlink(self.path("t.sh"))
+        self.fails("./t.sh")
+        self.assertProven(self.prove(), "file t.sh: deleted")
+
+    def test_file_that_may_no_longer_be_read(self):
+        self.write("conf", "good\n")
+        self.broken_by(lambda: os.chmod(self.path("conf"), 0), "grep -q good conf",
+                       "file conf: can no longer be read")
+
+    def test_folder_that_may_no_longer_be_entered(self):
+        self.write("d/conf", "good\n")
+        self.addCleanup(os.chmod, self.path("d"), 0o755)
+        self.broken_by(lambda: os.chmod(self.path("d"), 0o600), "grep -q good d/conf",
+                       "folder d: can no longer be entered (permissions changed)")
+
+    def test_folder_that_may_no_longer_be_written(self):
+        self.write("out/old", "")
+        self.addCleanup(os.chmod, self.path("out"), 0o755)
+        self.broken_by(lambda: os.chmod(self.path("out"), 0o555),
+                       "echo hi > out/new.$$",
+                       "folder out: can no longer be written (permissions changed)")
+
     def test_no_noise_from_caches_or_the_commands_own_files(self):
         self.write("conf", "good\n")
         self.write("run.sh", "find . >/dev/null; grep -q good conf && exit 0\n"

@@ -40,6 +40,10 @@ class TraceError(Exception):
     pass
 
 
+class CannotStart(TraceError):
+    """The command is not there, or may not be run."""
+
+
 @dataclass
 class Trace:
     exit_code: int = 0
@@ -69,7 +73,7 @@ def run_traced(argv):
     """Run argv normally (same terminal, same environment) and return its Trace."""
     strace = find_strace()
     if shutil.which(argv[0]) is None:
-        raise TraceError(f"command not found: {argv[0]}")
+        raise CannotStart(f"command not found, or not allowed to run: {argv[0]}")
     with tempfile.TemporaryDirectory(prefix="wy-") as tmp:
         log = os.path.join(tmp, "trace.log")
         process = subprocess.Popen([

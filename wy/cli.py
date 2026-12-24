@@ -33,7 +33,13 @@ def run(argv):
     store = snapshot.Store.locate(os.getcwd())
     good = store.last_success(argv, os.getcwd())
     started = time.monotonic()
-    trace = tracer.run_traced(argv)
+    try:
+        trace = tracer.run_traced(argv)
+    except tracer.CannotStart as error:
+        if good is None:
+            raise
+        say(f"[wy] {error}")  # it used to start, so this is a failure to explain
+        trace = tracer.Trace(exit_code=127)
     current = snapshot.take(store, argv, trace, time.monotonic() - started, good)
 
     if trace.exit_code == 0:

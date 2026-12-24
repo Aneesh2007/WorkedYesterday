@@ -97,10 +97,17 @@ def _file_changes(good, bad):
     for path, old in good["files"].items():
         new = bad["files"].get(path)
         new_hash = new["hash"] if new else snapshot.hash_file(path)
-        if new_hash is None:
+        lost = _lost_access(old.get("access", ""), path, "x" if old.get("program") else "")
+        if new_hash is None and _is_gone(path):
             yield path, "deleted", old["hash"]
+        elif new_hash is None:
+            # Something is there. If its folder is closed, that is the change.
+            if os.access(os.path.dirname(path), os.X_OK):
+                yield path, "can no longer be read", old["hash"]
         elif new_hash != old["hash"]:
-            yield path, "modified", old["hash"]
+            yield path, "modified" + (f", {lost}" if lost else ""), old["hash"]
+        elif lost:
+            yield path, lost, old["hash"]
 
     was_missing = set(good["missing"])
     for path in was_missing:
@@ -124,6 +131,14 @@ def _is_gone(path):
     except OSError:
         pass  # there, or hidden behind a folder that we may not enter
     return False
+
+
+def _lost_access(old, path, needed):
+    """What the good run could do with a path, and may have needed, but we can't."""
+    now = snapshot.access_to(path)
+    lost = [verb for letter, verb in (("r", "read"), ("w", "written"), ("x", "run"))
+            if letter in needed and letter in old and letter not in now]
+    return f"can no longer be {' or '.join(lost)} (permissions changed)" if lost else ""
 
 
 def _noticed_changes(store, good, bad, known):
@@ -188,6 +203,15 @@ def _noticed_changes(store, good, bad, known):
             if now is not None:
                 add(path, f"was {_describe(kind)}, now {_describe(now)}", 70,
                     "the command looked at it", old)
+            continue
+        if kind.startswith("-> "):
+            continue  # its target has an entry of its own
+        writes = path in own or any(os.path.dirname(p) == path for p in own)
+        lost = _lost_access(access, path, "rwx" if writes else "rx")
+        if lost:
+            if kind == "folder":
+                lost = lost.replace("run", "entered")
+            add(path, lost, 90, "the command uses it", ["mode", mode])
     return changes
 
 
