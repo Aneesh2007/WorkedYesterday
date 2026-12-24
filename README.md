@@ -42,12 +42,26 @@ This is a prototype. It needs:
 In Linux or WSL. Keep it on the Linux disk; `/mnt/c` is slow.
 
 ```
-sudo apt install strace
+sudo apt install git python3 strace
 git clone https://github.com/Aneesh2007/WorkedYesterday.git ~/wy
 mkdir -p ~/.local/bin && ln -s ~/wy/bin/wy ~/.local/bin/wy
 ```
 
-If `wy` isn't found, open a new terminal so `~/.local/bin` is added to your `PATH`.
+Open a new terminal, so that `~/.local/bin` is on your `PATH`, and check it:
+
+```
+mkdir ~/wy-try && cd ~/wy-try && echo good > conf
+wy run grep good conf
+echo evil > conf
+wy run grep good conf
+wy prove
+```
+
+The last command should name `file conf: modified` as the proven cause. If it can't
+create namespaces, it prints the command that allows them.
+
+To install `wy` into a virtual environment instead of making the link, run
+`pip install .` in `~/wy`.
 
 ## Does it work?
 
@@ -117,3 +131,13 @@ Without `--network`:
 With `--network`, reruns can reach the internet and most local services, so they
 **can change a real database**. Use it only if running the command several times is
 harmless. Sockets in your home folder, the project and `/tmp` stay blocked.
+
+## Future work
+
+None of this is built.
+
+- **macOS.** It has no `strace`, overlays or namespaces, so recording and the sandbox
+  would both need a different design.
+- **Other package managers**, such as npm, Cargo and apt. `wy` understands only Python
+  packages. For the rest it sees separate files.
+- **An editor extension** that shows the proven cause beside the failing line.
