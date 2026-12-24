@@ -49,11 +49,16 @@ class Result:
     output: str      # the end of stdout and stderr combined
 
 
-def run(argv, cwd, env, edits, writable, network, timeout, key):
+def run(argv, cwd, env, edits, keep, writable, network, timeout, key):
     """Run argv in a sandbox after applying edits.
 
-    edits maps a path to None (delete it) or to [object file, label, executable].
-    key opens the object files, which are encrypted.
+    edits maps a path to what should be there instead:
+        None                                    nothing
+        ["file", mode, object file, label]      this file; key opens the object
+        ["file", mode], ["folder", mode]        something empty
+        ["link", target]                        a symbolic link
+        ["mode", mode]                          the same, with other permissions
+    keep lists the folders that must stay even if an edit empties them.
     """
     ready_read, ready_write = os.pipe()
     # The instructions hold the key and the environment, so they are passed in a
@@ -62,7 +67,8 @@ def run(argv, cwd, env, edits, writable, network, timeout, key):
     with os.fdopen(spec, "r+b") as f, tempfile.TemporaryFile() as output:
         f.write(json.dumps({
             "argv": argv, "cwd": cwd, "env": env, "edits": edits, "key": key.hex(),
-            "writable": writable, "ready": ready_write, "network": network}).encode())
+            "keep": keep, "writable": writable, "ready": ready_write,
+            "network": network}).encode())
         f.seek(0)
         try:
             process = subprocess.Popen(
@@ -271,30 +277,43 @@ def syscall_mount(source, target, kind, flags, options=None):
                        ctypes.c_ulong(flags), text(options)), f"mount {target}")
 
 
-def apply(edits, roots, box):
+def apply(edits, keep, roots, box):
     # Deletions first, in case a folder is being replaced by a file.
-    for path, target in sorted(edits.items(), key=lambda e: e[1] is not None):
+    for path, target in sorted(edits.items(), key=lambda e: (e[1] is not None, e[0])):
         folder = os.path.realpath(os.path.dirname(path))
         if not any((folder + "/").startswith(root + "/") for root in roots):
             raise RuntimeError(f"refusing to change {path}: it is outside the sandbox")
+        if target and target[0] == "mode":
+            os.chmod(path, target[1])
+            continue
         # Remove rather than overwrite, so we never write through a symlink.
-        if os.path.lexists(path):
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        elif os.path.lexists(path):
             os.unlink(path)
         if path.endswith(".py"):
             remove_compiled(path)
         if target is None:
             # An empty folder left behind would still count as a Python package.
-            while folder not in roots and os.path.isdir(folder) and not os.listdir(folder):
+            while folder not in keep and os.path.isdir(folder) and not os.listdir(folder):
                 os.rmdir(folder)
                 folder = os.path.dirname(folder)
             continue
-        source, label, executable = target
+        kind, detail, *saved = target
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(source, "rb") as f:
-            data = zlib.decompress(box.open(f.read(), label))
-        with open(path, "wb") as f:
-            f.write(data)
-        os.chmod(path, 0o755 if executable else 0o644)
+        if kind == "link":
+            os.symlink(detail, path)
+            continue
+        if kind == "folder":
+            os.mkdir(path)
+        else:
+            data = b""
+            if saved:
+                with open(saved[0], "rb") as f:
+                    data = zlib.decompress(box.open(f.read(), saved[1]))
+            with open(path, "wb") as f:
+                f.write(data)
+        os.chmod(path, detail)
 
 
 def remove_compiled(path):
@@ -334,7 +353,7 @@ def main():
         os._exit(exit_code_of(init))
     LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGKILL)  # end with wy if it runs out of time
     roots = isolate(spec["writable"], private=not spec["network"])
-    apply(spec["edits"], roots, crypto.Box(bytes.fromhex(spec["key"])))
+    apply(spec["edits"], {*spec["keep"], *roots}, roots, crypto.Box(bytes.fromhex(spec["key"])))
     if not spec["network"]:
         enable_loopback()
     os.chdir(spec["cwd"])  # step into the overlay; we were still beneath it

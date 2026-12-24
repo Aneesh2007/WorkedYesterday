@@ -17,11 +17,13 @@ OPEN_CALLS = {"open", "openat", "openat2", "creat"}
 EXEC_CALLS = {"execve", "execveat"}
 FORK_CALLS = {"clone", "clone3", "fork", "vfork"}
 RENAME_CALLS = {"rename", "renameat", "renameat2"}
-# These ask "does this path exist?". We only care when the answer is no.
+# These ask "does this path exist, and may I use it?"
 PROBE_CALLS = {"stat", "lstat", "newfstatat", "statx",
-               "access", "faccessat", "faccessat2"}
+               "access", "faccessat", "faccessat2", "readlink", "readlinkat"}
+LIST_CALLS = {"getdents", "getdents64"}
+MAKE_CALLS = {"mkdir", "mkdirat", "symlink", "symlinkat", "link", "linkat"}
 TRACED = sorted(OPEN_CALLS | EXEC_CALLS | FORK_CALLS | RENAME_CALLS
-                | PROBE_CALLS | {"chdir", "fchdir"})
+                | PROBE_CALLS | LIST_CALLS | MAKE_CALLS | {"chdir", "fchdir"})
 
 # Kernel-generated views, not real files. Their contents change constantly.
 IGNORED_ROOTS = ("/proc/", "/sys/", "/dev/")
@@ -45,6 +47,8 @@ class Trace:
     programs: set = field(default_factory=set)  # was executed
     writes: set = field(default_factory=set)    # was created or changed
     missing: set = field(default_factory=set)   # looked for, not there
+    found: set = field(default_factory=set)     # looked for, and there
+    listed: set = field(default_factory=set)    # folders whose names were read
 
     @property
     def modified_inputs(self):
@@ -156,6 +160,10 @@ def parse(lines, start_dir):
             if ok and dirs:
                 cwd[pid] = dirs[0][1]
             continue
+        if name in LIST_CALLS:
+            if ok and dirs and dirs[0][1] not in trace.writes:
+                trace.listed.add(dirs[0][1])
+            continue
 
         paths = [unescape(p) for p in QUOTED.findall(args)]
         if not paths or not paths[0]:
@@ -176,9 +184,12 @@ def parse(lines, start_dir):
         if not ok:
             if error in ("ENOENT", "ENOTDIR") and path not in trace.writes:
                 trace.missing.add(path)
-        elif name in RENAME_CALLS:
-            if len(paths) > 1:
-                trace.writes.add(absolute(1))
+        elif name in RENAME_CALLS | MAKE_CALLS:
+            # The new name comes last: rename(old, new), but mkdir(new).
+            trace.writes.add(absolute(len(paths) - 1))
+        elif name in PROBE_CALLS:
+            if path not in trace.writes:
+                trace.found.add(path)
         elif name in EXEC_CALLS:
             trace.programs.add(path)
             if path not in trace.writes:

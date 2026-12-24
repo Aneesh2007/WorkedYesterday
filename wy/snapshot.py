@@ -12,6 +12,7 @@ Everything except `format` is encrypted, with a key kept outside the project.
 import hashlib
 import json
 import os
+import re
 import stat
 import time
 import zlib
@@ -25,6 +26,10 @@ GRACE = 60 * 60     # never delete an object used this recently (seconds)
 
 # Hashed, but not copied: only the operating system's package manager edits these.
 SYSTEM_ROOTS = ("/usr/", "/lib", "/bin/", "/sbin/", "/opt/", "/snap/", "/nix/")
+
+# Folders and names that change all the time, whatever the command does.
+SHARED_ROOTS = ("/tmp/", "/var/tmp/", "/run/")
+NOISY_NAME = re.compile(r"\.git|\.hg|\.svn|\.wy|__pycache__|\..*cache")
 
 # These change on their own in every terminal, so they are never the cause.
 NOISY_ENV = {"_", "SHLVL", "PWD", "OLDPWD", "COLUMNS", "LINES", "TERM",
@@ -43,6 +48,46 @@ def source_of(path):
         source = os.path.join(os.path.dirname(folder), name.split(".")[0] + ".py")
         return source if os.path.exists(source) else None
     return path
+
+
+def kind_of(path):
+    """"file", "folder" or "-> target" for a symbolic link. None if it is not there."""
+    try:
+        mode = os.lstat(path).st_mode
+        return (f"-> {os.readlink(path)}" if stat.S_ISLNK(mode) else
+                "folder" if stat.S_ISDIR(mode) else "file")
+    except OSError:
+        return None
+
+
+def access_to(path):
+    """What this user may do with a path, such as "rx"."""
+    return "".join(letter for letter, flag in
+                   (("r", os.R_OK), ("w", os.W_OK), ("x", os.X_OK)) if os.access(path, flag))
+
+
+def place(path):
+    """[kind, permission bits, access] of something the command did not read."""
+    try:
+        return [kind_of(path), stat.S_IMODE(os.lstat(path).st_mode), access_to(path)]
+    except OSError:
+        return None
+
+
+def names_in(folder):
+    """{name: kind} of what is in a folder, without caches. None if we cannot look."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    return {name: kind_of(os.path.join(folder, name)) for name in names
+            if not NOISY_NAME.fullmatch(name)}
+
+
+def parents(path):
+    while path != "/":
+        path = os.path.dirname(path)
+        yield path
 
 
 def read_file(path):
@@ -310,7 +355,7 @@ def take(store, argv, trace, duration, previous=None):
         "argv": argv,
         "cwd": os.getcwd(),
         "exit_code": trace.exit_code,
-        "written": sorted(p for p in trace.writes if os.path.isfile(p)),
+        "written": sorted(p for p in trace.writes if os.path.lexists(p)),
         "finished": finished,
         "duration": duration,
         "env": save_env(store),
@@ -355,7 +400,7 @@ def describe(store, trace, previous=None):
             continue  # a folder, a socket, or already deleted
         digest, info = added
         entry = {"hash": digest, "ctime": info.st_ctime,
-                 "executable": bool(info.st_mode & 0o100)}
+                 "mode": stat.S_IMODE(info.st_mode), "access": access_to(path)}
         if path in owners:
             entry["package"] = owners[path]
         if path in trace.programs:
@@ -367,6 +412,19 @@ def describe(store, trace, previous=None):
         if project_file:
             entry["project"] = True
         files[path] = entry
+
+    # What the command noticed without reading it: names in the folders it listed,
+    # and whether paths exist and may be used.
+    def noticeable(path):
+        inside = path.startswith(store.root + os.sep) or path == store.root
+        return not (path.startswith(SYSTEM_ROOTS) or packages.SITE_DIR.match(path)
+                    or (path.startswith(SHARED_ROOTS) and not inside)
+                    or any(map(NOISY_NAME.fullmatch, path.split(os.sep))))
+
+    listed = set(filter(noticeable, trace.listed))
+    places = {*listed, *filter(noticeable, trace.found | trace.writes)}
+    for path in [*filter(noticeable, files), *places]:
+        places.update(parents(path))
 
     # Save every file of each package in use, not only the ones that were
     # opened: undoing an upgrade means putting the whole old package back.
@@ -381,6 +439,9 @@ def describe(store, trace, previous=None):
         "files": files,
         # Leave out paths the command went on to create for itself.
         "missing": sorted(p for p in trace.missing if not os.path.lexists(p)),
+        "listed": {path: names for path in listed
+                   if (names := names_in(path)) is not None},
+        "places": {path: found for path in places if (found := place(path))},
         "packages": versions,
         "trees": {name: store.put_tree(paths) for name, paths in contents.items()},
         "site_dirs": sorted(dirs),

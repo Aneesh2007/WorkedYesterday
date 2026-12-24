@@ -74,6 +74,19 @@ class ParserTest(unittest.TestCase):
 ''')
         self.assertEqual(t.reads, {'/w/café "x", y) = 3'})
 
+    def test_names_and_existence_are_noticed(self):
+        t = trace('''
+1   openat(AT_FDCWD</w>, "d", O_RDONLY|O_DIRECTORY) = 3</w/d>
+1   getdents64(3</w/d>, 0x5d93 /* 4 entries */, 32768) = 96
+1   newfstatat(AT_FDCWD</w>, "marker", {st_mode=S_IFREG|0644, ...}, 0) = 0
+1   mkdir("own", 0777) = 0
+1   openat(AT_FDCWD</w>, "own", O_RDONLY|O_DIRECTORY) = 3</w/own>
+1   getdents64(3</w/own>, 0x5d93 /* 2 entries */, 32768) = 48
+''')
+        self.assertEqual(t.listed, {"/w/d"})
+        self.assertEqual(t.found, {"/w/marker"})
+        self.assertEqual(t.writes, {"/w/own"})
+
     def test_kernel_views_are_ignored(self):
         t = trace('1   openat(AT_FDCWD</w>, "/proc/self/maps", O_RDONLY) = 3</proc/1/maps>')
         self.assertEqual(t.reads, set())

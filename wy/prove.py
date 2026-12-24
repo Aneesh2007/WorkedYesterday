@@ -99,18 +99,18 @@ def undo(store, change, good, bad):
             if new.get(path) != [digest, executable]:
                 if not store.has(digest):
                     return "its old files were not saved"
-                edits[path] = [store.object_path(digest), digest, executable]
+                edits[path] = ["file", 0o755 if executable else 0o644,
+                               store.object_path(digest), digest]
         return edits, {}
 
     if change.old_hash is None:
-        return {change.name: None}, {}
+        return {change.name: change.old}, {}
     if not store.has(change.old_hash):
         if redact.is_secret_file(change.name):
             return "it looks like a personal key outside the project, so wy never copied it"
         return "its old contents were not saved (a system file, or too large)"
-    executable = good["files"][change.name].get("executable", False)
-    return {change.name: [store.object_path(change.old_hash), change.old_hash,
-                          executable]}, {}
+    return {change.name: ["file", good["files"][change.name].get("mode", 0o644),
+                          store.object_path(change.old_hash), change.old_hash]}, {}
 
 
 def failing_env(store, bad):
@@ -149,6 +149,8 @@ class Lab:
         self.writable = [store.root, bad["cwd"], os.path.expanduser("~"),
                          "/tmp", "/var/tmp", *filter(os.path.isdir, touched)]
         self.timeout = max(20, 10 * bad["duration"])
+        # Emptying one of these must not remove it: it was there before.
+        self.keep = list(good.get("places", {}))
         self.seen, self.count = {}, 0
 
     def _secrets(self, store, changes):
@@ -174,7 +176,7 @@ class Lab:
                 env.update(variables)
         env = {name: value for name, value in env.items() if value is not None}
         result = sandbox.run(self.bad["argv"], self.bad["cwd"], env, edits,
-                             self.writable, self.network, self.timeout, self.key)
+                             self.keep, self.writable, self.network, self.timeout, self.key)
         self.count += 1
         if result.exit_code is None:
             outcome = Outcome(False, -1, f"no result after {self.timeout:.0f} seconds")

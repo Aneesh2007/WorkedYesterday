@@ -102,6 +102,20 @@ finds nothing and uses its defaults. If someone creates `extra.conf`, behaviour
 changes, although no file that the good run read has changed. So we also save
 the paths that were looked for and not found.
 
+**5. Names are inputs too.** A script that runs `ls d | wc -l` never opens the files
+in `d`. It reads only their names, with a call named `getdents64`. The first version
+ignored that call, so when someone added a file to `d` and the script failed, `wy`
+said "No recorded input changed". Now it saves the names in every folder the command
+lists, and which paths it checked and found.
+
+This gives us a neat shortcut. Say a listed file is deleted and was never read. We
+have no copy of its contents, but we don't need one. The command only noticed the
+name, so an empty file with that name is enough to test the idea.
+
+Names can also be noise. We skip `.git`, `__pycache__` and other caches, and files
+that the command creates itself. Python lists your project folder on every import,
+so a new file there gets only a middling score.
+
 **Try it.** Open `tests/test_parser.py`. Each test is a tiny fake log with the
 expected answer. Add one where a process reads `a`, writes `b`, then reads `b`.
 Predict `reads` and `writes` before you run it.
