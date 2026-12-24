@@ -514,9 +514,19 @@ the cause is something we did not undo, and we say so.
 
 **2. The same failure, not just any failure.** Say `front 2.0` needs `core 2.0`.
 Undo only `core` and the program breaks with a *new* error, "mismatch". If we
-counted that as a failure, we would blame the wrong change. So each failure gets
-a **signature**: its exit code plus its error line with the numbers removed. A
-different signature doesn't count.
+counted that as a failure, we would blame the wrong change. So we compare the exit
+code and the error message, with the numbers removed. A different message doesn't count.
+
+This check was once almost useless under pytest. A plain `assert 3 == 4` has no error
+name, so `wy` fell back to the last line of the output, "1 failed in 0.51s". Without its
+numbers, that line is the same for every failure of every project! Half an upgrade
+then looked like the real failure. Now `read_failures` reads pytest's summary, and each
+failure is a pair: the test's name and its message.
+
+With several failing tests, `wy` follows **one** failure at a time. If `test_a` and
+`test_b` broke for different reasons, it finds the cause of the first, undoes it, and
+then looks at what still fails. A test that fails only sometimes is skipped, because
+two identical runs must agree on a failure before we chase it.
 
 **3. More than one cause.** After finding a cause, we undo it and look again. If
 the command still fails, there is another cause, so we repeat.
@@ -524,6 +534,10 @@ the command still fails, there is another cause, so we repeat.
 **4. Confirmation.** A flaky command can pass the checks by luck, so the deciding
 tests run once more at the end. This makes a wrong answer less likely, not
 impossible.
+
+**Try it.** In `MARKS` in `wy/prove.py`, delete the first line, so that failures are
+compared by test name only. Run `tests/test_failures.py`. Which test fails, and what
+does `wy` blame now?
 
 ### What we can't undo
 

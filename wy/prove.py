@@ -13,6 +13,10 @@ from .ddmin import ddmin
 
 ERROR_LINE = re.compile(
     r"^(?:E\s+)?((?:\w+\.)*\w*(?:Error|Exception|Exit|Interrupt)\b.*)$")
+# The parts of pytest's output that say which test failed, and why.
+PYTEST_SUMMARY = re.compile(r"^=+ short test summary info =+$")
+PYTEST_FAILED = re.compile(r"^(?:FAILED|ERROR) (.+?)(?: - (.*))?$")
+PYTEST_SECTION = re.compile(r"^_+ (.+) _+$")
 
 
 class ProveError(Exception):
@@ -23,21 +27,21 @@ class ProveError(Exception):
 class Outcome:
     passed: bool
     exit_code: int
-    error: str          # the line that best describes the failure
     output: str = ""
 
+    def __post_init__(self):
+        self.failures = [] if self.passed else read_failures(self.output)
+
     @property
-    def signature(self):
-        """Identifies the failure. Numbers and addresses vary, so drop them."""
-        text = re.sub(r"0x[0-9a-fA-F]+", "#", self.error)
-        return self.exit_code, re.sub(r"\d+", "#", text)
+    def error(self):
+        return in_words(*self.failures[0]) if self.failures else ""
 
 
 @dataclass
 class Cause:
     changes: list
-    error: str
-    target: Outcome
+    error: str      # the failure they lead to
+    fails: object   # does this failure appear with only these changes kept?
     fixes: list = field(default_factory=list)  # changes that are enough to undo alone
 
 
@@ -50,10 +54,45 @@ class Verdict:
     experiments: int = 0
 
 
-def describe_failure(output):
+def read_failures(output):
+    """What went wrong: a list of (test, message). Only pytest names its tests."""
     lines = [re.sub(r"\x1b\[[0-9;]*m", "", line).rstrip() for line in output.splitlines()]
+    starts = [i for i, line in enumerate(lines) if PYTEST_SUMMARY.match(line)]
+    if starts:
+        messages, section = {}, None   # section title: its error messages
+        for line in lines[:starts[-1]]:
+            if title := PYTEST_SECTION.match(line):
+                section = messages.setdefault(title.group(1), [])
+            elif section is not None and re.match(r"E\s+\S", line):
+                section.append(line[1:].strip())
+        found = []
+        for match in filter(None, map(PYTEST_FAILED.match, lines[starts[-1]:])):
+            test, short = match.groups("")
+            # The summary cuts long messages off, so look up the whole line.
+            name = test.split("::", 1)[-1].replace("::", ".")
+            full = [message for title, lines_ in messages.items()
+                    if title == name or title.endswith(" " + name) for message in lines_]
+            start = re.sub(r"\.\.\.$", "", short)
+            found.append((test, next((m for m in full if m.startswith(start)), short)))
+        if found:
+            return found
     errors = [m.group(1) for m in map(ERROR_LINE.match, lines) if m]
-    return errors[-1] if errors else next((l for l in reversed(lines) if l.strip()), "")
+    return [("", errors[-1] if errors else next(filter(None, map(str.strip, lines[::-1])), ""))]
+
+
+def in_words(test, message):
+    return f"{message or 'it fails'} (in {test})" if test else message
+
+
+def without_numbers(message):
+    """Numbers and addresses vary between identical failures."""
+    return re.sub(r"\d+", "#", re.sub(r"0x[0-9a-fA-F]+", "#", message))
+
+
+# Ways to recognise a failure again, the most precise first.
+MARKS = [lambda test, message: (test, without_numbers(message)),
+         lambda test, message: test,
+         lambda test, message: ""]
 
 
 def by_evidence(changes, output):
@@ -182,8 +221,7 @@ class Lab:
             outcome = Outcome(False, -1, f"no result after {self.timeout:.0f} seconds")
         else:
             code = result.exit_code
-            outcome = Outcome(code == 0, code, describe_failure(result.output),
-                              result.output)
+            outcome = Outcome(code == 0, code, result.output)
         self.notify(f"test {self.count}: {len(kept)} of {len(self.changes)} changes kept: "
                     + ("passes" if outcome.passed else "fails"))
         self.seen[key] = outcome
@@ -207,26 +245,33 @@ def prove(lab):
     if not all(o.passed for o in passing):
         return verdict("flaky")
 
-    # If the message differs between identical runs, only the exit code is stable.
-    stable = failing[0].signature == failing[1].signature
+    # What can we recognise a failure by? Use the most precise mark that two
+    # identical runs agree on: test and message, or test, or only the exit code.
+    def marks(outcome, mark):
+        return {mark(*failure) for failure in outcome.failures}
 
-    def same_failure(outcome, target):
-        if outcome.passed:
-            return False
-        if not stable:
-            return outcome.exit_code == target.exit_code
-        return outcome.signature == target.signature
+    mark = next(mark for mark in MARKS if marks(failing[0], mark) & marks(failing[1], mark))
 
     causes, remaining = [], by_evidence(lab.changes, failing[0].output)
+    repeated = failing[0]
     while True:
         target = lab.run(remaining)
         if target.passed:
             break
+        # Several tests may fail for different reasons. Chase one failure; the
+        # others get their turn when this one is fixed. Skip those that come and go.
+        repeated = repeated or lab.run(remaining, repeat=True)
+        steady = marks(target, mark) & marks(repeated, mark)
+        chosen = next((f for f in target.failures if mark(*f) in steady), None)
+        if chosen is None:
+            return verdict("flaky")
+        repeated = None
 
         # A combination can fail in a new way, such as a half-finished upgrade.
         # That says nothing about our failure, so it does not count.
-        def fails(kept):
-            return same_failure(lab.run(kept), target)
+        def fails(kept, repeat=False, code=target.exit_code, wanted=mark(*chosen)):
+            result = lab.run(kept, repeat)
+            return result.exit_code == code and wanted in marks(result, mark)
 
         # Try the top-ranked suspect alone first. Usually it is the cause.
         guess = remaining[:1]
@@ -240,14 +285,17 @@ def prove(lab):
         # the old pydantic back is a complete repair.
         def repairs(change):
             result = lab.run([c for c in before if c is not change])
-            return result.passed if after.passed else same_failure(result, after)
+            if after.passed or result.passed:
+                return result.passed
+            return (result.exit_code == after.exit_code and mark(*chosen) not in
+                    marks(result, mark) <= marks(after, mark))
 
         fixes = cause if len(cause) == 1 else [c for c in cause if repairs(c)]
-        causes.append(Cause(cause, target.error, target, fixes))
+        causes.append(Cause(cause, in_words(*chosen), fails, fixes))
 
     # A flaky command can get this far by luck, so repeat the decisive tests.
     confirmed = bool(causes) and lab.run(remaining, repeat=True).passed and all(
-        same_failure(lab.run(c.changes, repeat=True), c.target) for c in causes)
+        c.fails(c.changes, repeat=True) for c in causes)
     return verdict("proven", causes) if confirmed else verdict("flaky")
 
 
