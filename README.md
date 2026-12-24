@@ -71,7 +71,41 @@ To install `wy` into a virtual environment instead of making the link, run
 | 50 small generated projects, each with 3 to 40 harmless changes | 50 of 50 | 3 of 50 |
 
 The tool was improved while looking at the five real cases, so treat them as
-examples, not as an independent test. It has not been tried on large projects.
+examples, not as an independent test.
+
+### 15 upgrades it had never seen
+
+These were picked from changelogs and public issues. The expected answers were checked by
+undoing packages by hand, and committed before `wy` ran on any case. Each case ran once. **14 of 15 answers were right**, and
+the first guess was right in 11. The median proof took 8 test runs and 7.4 seconds.
+
+| What broke | Cause | Source | First guess right | Proven exactly |
+|---|---|---|---|---|
+| passlib | bcrypt 4.3 -> 5.0 | [source](https://github.com/pypiserver/pypiserver/issues/668) | right | yes |
+| docker client | requests 2.31 -> 2.32 | [source](https://github.com/docker/docker-py/issues/3256) | wrong | yes |
+| fs | setuptools 81 -> 82 | [source](https://github.com/openedx/openedx-platform/issues/38068) | wrong | yes |
+| expected text | Babel 2.11 -> 2.12 | [source](https://github.com/python-babel/babel/pull/951) | right | yes |
+| S3 upload headers | botocore 1.35 -> 1.36 | [source](https://github.com/boto/boto3/issues/4392) | wrong | **no**, see below |
+| time spans | marshmallow 3.26 -> 4.0 | [source](https://marshmallow.readthedocs.io/en/latest/changelog.html) | right | yes |
+| Django dates | Django 4.2 -> 5.0 | [source](https://docs.djangoproject.com/en/5.0/releases/5.0/) | right | yes |
+| login tokens | PyJWT 1.7 -> 2.8 | [source](https://pyjwt.readthedocs.io/en/stable/changelog.html) | right | yes |
+| fake S3 in tests | moto 4.2 -> 5.0 | [source](https://github.com/getmoto/moto/blob/master/CHANGELOG.md) | right | yes |
+| pytest-lazy-fixture | pytest 7.4 -> 8.4 | [source](https://github.com/TvoroG/pytest-lazy-fixture/issues/65) | right | yes |
+| async tests | pytest-asyncio 0.26 -> 1.0 | [source](https://pytest-asyncio.readthedocs.io/en/latest/reference/changelog.html) | wrong | yes |
+| code style check | flake8 6.0 -> 6.1 **and** pycodestyle 2.10 -> 2.11 | [source](https://pycodestyle.pycqa.org/en/latest/developer.html) | right | yes |
+| own Pylint rule | pylint 2.17 -> 3.0 **and** astroid 2.15 -> 3.0 | [source](https://github.com/pylint-dev/astroid/blob/main/ChangeLog) | right | yes |
+| test certificates | cryptography 37 -> 43 **and** pyOpenSSL 22 -> 24.2 | [source](https://github.com/pyca/cryptography/blob/main/CHANGELOG.rst) | right | yes |
+| page templates | starlette 0.50 -> 1.0 **and** fastapi 0.128 -> 0.135 | [source](https://github.com/Kludex/starlette/blob/1.0.0/docs/release-notes.md) | right | yes |
+
+**The miss.** botocore 1.36 sends an extra header, and `wy` proved that. It then named
+s3transfer 0.11 as a second cause. That package is innocent: it only has to go back too,
+because it can't run with the old botocore. Following the advice repairs the test, but
+"cause" is the wrong word for it.
+
+**What this doesn't show.** Each case is a small test with 7 to 13 changes, and every one
+is a Python package upgrade tested by pytest on one machine. `wy` has not been tried on
+large projects. The cases are in `bench/unseen.json`, and the complete first output is in
+`bench/unseen-first-run.txt`.
 
 ## Use
 
@@ -92,6 +126,7 @@ bash demo/demo.sh     break a sample project and diagnose it (offline)
 bash tests/run.sh     run all tests
 python3 bench/bench.py          break 50 projects and measure (about a minute)
 python3 bench/real.py --download, then without it: five real broken upgrades
+python3 bench/unseen.py --download, then without it: the 15 unseen ones
 python3 demo/ddmin_steps.py BG  watch the search algorithm step by step
 ```
 

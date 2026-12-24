@@ -673,8 +673,21 @@ with everything upgraded at once:
 | urllib3 1 code | urllib3 1.26 -> 2.2 | right | yes | 8 |
 
 On the first attempt only 1 first guess and 4 proofs were right. We then improved
-the tool while looking at these same five, so the table is not a fair exam. New
-cases would be.
+the tool while looking at these same five, so the table is not a fair exam.
+
+### A fair exam
+
+If you study with the exam questions, your grade says little about what you know. So
+for `bench/unseen.py` we chose 15 other upgrades, wrote down each expected answer, and
+committed the list *before* running `wy` on any of them. Then every case ran once. The
+result was 14 of 15, and the README has the table.
+
+The miss teaches more than the 14. `botocore` changed a default, and `s3transfer` was
+upgraded along with it. Undo only `botocore`, and `s3transfer` can't start, so `wy`
+named it as a second cause. Both really must go back, but only one is guilty. For the
+tool, "needed for the repair" and "caused the failure" look the same here. Nothing
+was changed afterwards to make this case pass. If we did that, it would be a
+practice question too.
 
 ### Causing a failure and fixing it are different questions
 
@@ -708,6 +721,10 @@ pattern elsewhere: use guesses to go faster, and checks to be right.
 
 **Try it.** Find an upgrade that once broke something for you or a friend, and add
 it to `CASES`. Write down your prediction first.
+
+Then read the `s3-default-checksum` case in `bench/unseen-first-run.txt`. How could `wy`
+tell an innocent partner from a real second cause? Compare it with
+`test_two_causes_and_a_pair_that_must_match` before you trust your idea.
 
 ---
 

@@ -1,0 +1,161 @@
+=== passlib-bcrypt5: RIGHT (first guess right)
+expected: bcrypt    source: https://github.com/pypiserver/pypiserver/issues/668
+[wy] Finding out why this fails: /tmp/wy-test-rzfflgdm/venv/bin/python -m pytest test_app.py
+[wy] Experiments run in a sandbox. Your files are not changed.
+[wy] PROVEN CAUSE
+       package bcrypt: 4.3.0 -> 5.0.0
+     leads to: ValueError: password cannot be longer than 72 bytes, truncate manually if necessary (e.g. my_password[:72]) (in test_app.py::test_register_then_log_in)
+     Proof: undoing only this makes the command pass.
+[wy] 8 test runs in 4.4s, 9 change(s) tested.
+
+=== docker-requests-232: RIGHT (first guess wrong)
+expected: requests    source: https://github.com/docker/docker-py/issues/3256
+[wy] Finding out why this fails: /tmp/wy-test-5os9_o4r/venv/bin/python -m pytest test_app.py
+[wy] Experiments run in a sandbox. Your files are not changed.
+[wy] PROVEN CAUSE
+       package requests: 2.31.0 -> 2.32.3
+     leads to: requests.exceptions.InvalidURL: Not supported URL scheme http+docker (in test_app.py::test_engine_that_is_not_running)
+     Proof: undoing only this makes the command pass.
+[wy] 8 test runs in 4.8s, 12 change(s) tested.
+
+=== fs-setuptools82: RIGHT (first guess wrong)
+expected: setuptools    source: https://github.com/openedx/openedx-platform/issues/38068
+[wy] Finding out why this fails: /tmp/wy-test-dkg0km07/venv/bin/python -m pytest test_app.py
+[wy] Experiments run in a sandbox. Your files are not changed.
+[wy] PROVEN CAUSE
+       package setuptools: 81.0.0 -> 82.0.0
+     leads to: ModuleNotFoundError: No module named 'pkg_resources' (in test_app.py::test_settings_from_memory_filesystem)
+     Proof: undoing only this makes the command pass.
+[wy] 8 test runs in 4.2s, 10 change(s) tested.
+
+=== babel-cldr42-space: RIGHT (first guess right)
+expected: babel    source: https://github.com/python-babel/babel/pull/951
+[wy] Finding out why this fails: /tmp/wy-test-35hqu4ur/venv/bin/python -m pytest test_app.py
+[wy] Experiments run in a sandbox. Your files are not changed.
+[wy] PROVEN CAUSE
+       package babel: 2.11.0 -> 2.12.1
+     leads to: AssertionError: assert 'Standup star... 3:30\u202fPM' == 'Standup starts at 3:30 PM' (in test_app.py::test_invitation_text)
+     Proof: undoing only this makes the command pass.
+[wy] 8 test runs in 5.6s, 10 change(s) tested.
+
+=== s3-default-checksum: WRONG (first guess wrong)
+expected: botocore    source: https://github.com/boto/boto3/issues/4392
+[wy] Finding out why this fails: /tmp/wy-test-sz9snw90/venv/bin/python -m pytest test_app.py
+[wy] Experiments run in a sandbox. Your files are not changed.
+[wy] PROVEN CAUSE 1 of 2
+       package botocore: 1.35.99 -> 1.36.0
+     leads to: AssertionError: assert ['x-amz-check...um-algorithm'] == [] (in ***_app.py::***_store_gets_only_the_headers_it_knows)
+[wy] PROVEN CAUSE 2 of 2
+       package s3transfer: 0.10.4 -> 0.11.1
+     leads to: ImportError: cannot import name 'DEFAULT_CHECKSUM_ALGORITHM' from 'botocore.httpchecksum' (/tmp/wy-******.13/site-packages/botocore/httpchecksum.py) (in ***_app.py::***_store_gets_only_the_headers_it_knows)
+     Proof: undoing only these makes the command pass.
+     Every one of them is needed: all of these must be undone.
+[wy] 27 test runs in 27.3s, 12 change(s) tested.
+
+=== marshmallow4-timedelta: RIGHT (first guess right)
+expected: marshmallow    source: https://marshmallow.readthedocs.io/en/latest/changelog.html
+[wy] Finding out why this fails: /tmp/wy-test-s0gopdkw/venv/bin/python -m pytest test_app.py
+[wy] Experiments run in a sandbox. Your files are not changed.
+[wy] PROVEN CAUSE
+       package marshmallow: 3.26.1 -> 4.0.0
+     leads to: AssertionError: assert '2024-05-01T10:00:12.900000' == '2024-05-01T10:00:12' (in test_app.py::test_timeout_is_counted_in_whole_seconds)
+     Proof: undoing only this makes the command pass.
+[wy] 8 test runs in 4.1s, 11 change(s) tested.
+
+=== django5-use-tz: RIGHT (first guess right)
+expected: django    source: https://docs.djangoproject.com/en/5.0/releases/5.0/
+[wy] Finding out why this fails: /tmp/wy-test-pmo0palw/venv/bin/python -m pytest test_app.py
+[wy] Experiments run in a sandbox. Your files are not changed.
+[wy] PROVEN CAUSE
+       package django: 4.2.16 -> 5.0.9
+     leads to: TypeError: can't compare offset-naive and offset-aware datetimes (in ***_app.py::***_old_licence_is_expired)
+     Proof: undoing only this makes the command pass.
+[wy] 8 test runs in 9.0s, 11 change(s) tested.
+
+=== pyjwt2-returns-str: RIGHT (first guess right)
+expected: pyjwt    source: https://pyjwt.readthedocs.io/en/stable/changelog.html
+[wy] Finding out why this fails: /tmp/wy-test-752me9oc/venv/bin/python -m pytest test_app.py
+[wy] Experiments run in a sandbox. Your files are not changed.
+[wy] PROVEN CAUSE
+       package pyjwt: 1.7.1 -> 2.8.0
+     leads to: AttributeError: 'str' object has no attribute 'decode'. Did you mean: 'encode'? (in test_app.py::test_request_carries_the_token)
+     Proof: undoing only this makes the command pass.
+[wy] 8 test runs in 5.2s, 11 change(s) tested.
+
+=== moto5-mock-s3: RIGHT (first guess right)
+expected: moto    source: https://github.com/getmoto/moto/blob/master/CHANGELOG.md
+[wy] Finding out why this fails: /tmp/wy-test-jpurdx3i/venv/bin/python -m pytest test_app.py
+[wy] Experiments run in a sandbox. Your files are not changed.
+[wy] PROVEN CAUSE
+       package moto: 4.2.14 -> 5.0.16
+     leads to: ImportError: cannot import name 'mock_s3' from 'moto' (/tmp/wy-***-jpurdx3i/venv/lib/python3.13/site-packages/moto/__init__.py). Did you mean: 'mock_aws'? (in ***_app.py)
+     Proof: undoing only this makes the command pass.
+[wy] 8 test runs in 13.2s, 12 change(s) tested.
+
+=== pytest8-lazy-fixture: RIGHT (first guess right)
+expected: pytest    source: https://github.com/TvoroG/pytest-lazy-fixture/issues/65
+[wy] Finding out why this fails: /tmp/wy-test-7plbisyz/venv/bin/python -m pytest test_app.py
+[wy] Experiments run in a sandbox. Your files are not changed.
+[wy] PROVEN CAUSE
+       package pytest: 7.4.4 -> 8.4.1
+     leads to: AttributeError: 'CallSpec2' object has no attribute 'funcargs' (in test_app.py)
+     Proof: undoing only this makes the command pass.
+[wy] 8 test runs in 5.6s, 7 change(s) tested.
+
+=== pytest-asyncio-event-loop: RIGHT (first guess wrong)
+expected: pytest-asyncio    source: https://pytest-asyncio.readthedocs.io/en/latest/reference/changelog.html
+[wy] Finding out why this fails: /tmp/wy-test-41xek6bp/venv/bin/python -m pytest test_app.py
+[wy] Experiments run in a sandbox. Your files are not changed.
+[wy] PROVEN CAUSE
+       package pytest-asyncio: 0.26.0 -> 1.0.0
+     leads to: fixture 'event_loop' not found (in test_app.py::test_save)
+     Proof: undoing only this makes the command pass.
+[wy] 13 test runs in 7.4s, 8 change(s) tested.
+
+=== flake8-pycodestyle-e721: RIGHT (first guess right)
+expected: flake8 + pycodestyle    source: https://pycodestyle.pycqa.org/en/latest/developer.html
+[wy] Finding out why this fails: /tmp/wy-test-2_1cilht/venv/bin/python -m pytest test_app.py
+[wy] Experiments run in a sandbox. Your files are not changed.
+[wy] PROVEN CAUSE (these cause it together)
+       package flake8: 6.0.0 -> 6.1.0
+       package pycodestyle: 2.10.0 -> 2.11.0
+     leads to: assert 1 == 0 (in test_app.py::test_generated_code_is_clean)
+     Proof: undoing only these makes the command pass.
+     Every one of them is needed: all of these must be undone.
+[wy] 19 test runs in 13.6s, 9 change(s) tested.
+
+=== pylint3-astroid3-doc: RIGHT (first guess right)
+expected: astroid + pylint    source: https://github.com/pylint-dev/astroid/blob/main/ChangeLog
+[wy] Finding out why this fails: /tmp/wy-test-x9bgt1lk/venv/bin/python -m pytest test_app.py
+[wy] Experiments run in a sandbox. Your files are not changed.
+[wy] PROVEN CAUSE (these cause it together)
+       package astroid: 2.15.8 -> 3.0.0
+       package pylint: 2.17.7 -> 3.0.0
+     leads to: AttributeError: 'FunctionDef' object has no attribute 'doc' (in test_app.py::TestDocstringStyle::test_missing_period_is_reported)
+     Proof: undoing only these makes the command pass.
+     Every one of them is needed: all of these must be undone.
+[wy] 17 test runs in 23.4s, 13 change(s) tested.
+
+=== pyopenssl-cryptography-small-key: RIGHT (first guess right)
+expected: cryptography + pyopenssl    source: https://github.com/pyca/cryptography/blob/main/CHANGELOG.rst
+[wy] Finding out why this fails: /tmp/wy-test-hxjzb9s6/venv/bin/python -m pytest test_app.py
+[wy] Experiments run in a sandbox. Your files are not changed.
+[wy] PROVEN CAUSE (these cause it together)
+       package cryptography: 37.0.4 -> 43.0.3   <- undoing only this fixes it
+       package pyopenssl: 22.0.0 -> 24.2.1
+     leads to: ValueError: key_size must be at least 1024-bits. (in test_app.py::test_expired_certificate_is_noticed)
+     Proof: undoing only these makes the command pass.
+[wy] 14 test runs in 10.8s, 11 change(s) tested.
+
+=== fastapi-starlette1-templates: RIGHT (first guess right)
+expected: fastapi + starlette    source: https://github.com/Kludex/starlette/blob/1.0.0/docs/release-notes.md
+[wy] Finding out why this fails: /tmp/wy-test-zztlwu1q/venv/bin/python -m pytest test_app.py
+[wy] Experiments run in a sandbox. Your files are not changed.
+[wy] PROVEN CAUSE (these cause it together)
+       package starlette: 0.50.0 -> 1.0.0   <- undoing only this fixes it
+       package fastapi: 0.128.0 -> 0.135.1
+     leads to: TypeError: unhashable type: 'dict' (in test_app.py::test_page)
+     Proof: undoing only these makes the command pass.
+[wy] 23 test runs in 24.6s, 12 change(s) tested.
+
+14 of 15 right, first guess right in 11, 119s
