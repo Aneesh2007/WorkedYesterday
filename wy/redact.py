@@ -32,7 +32,7 @@ PERSONAL_FOLDER = re.compile(r"/\.(?:ssh|gnupg|aws|kube|docker|azure|password-st
                              r"|config/(?:gh|gcloud|hub|rclone|sops|composer))/")
 
 # Values that give themselves away, whatever they are called.
-PASSWORD_IN_URL = re.compile(r"(://)(?:[^/\s]*|[^/\s:@]+:(?!\d+/)[^\s\"']*)@")
+PASSWORD_IN_URL = re.compile(r"(://)(?:[^/\s]{0,300}|[^/\s:@]{1,200}:(?!\d+/)[^\s\"']{0,300})@")
 SECRET_VALUE = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY"
     r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"            # AWS
@@ -119,10 +119,15 @@ def diff(path, old, new, limit=8):
     shown = []
     # Comparing takes longer and longer for long files, and we show only a few lines.
     start = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
-    cut = max(len(a), len(b)) > start + COMPARED
-    matcher = difflib.SequenceMatcher(None, a[start:start + COMPARED],
-                                      b[start:start + COMPARED], False)
-    for tag, *ends in matcher.get_opcodes():
+    same = next((i for i, (x, y) in enumerate(zip(a[:start - 1:-1], b[:start - 1:-1]))
+                 if x != y), min(len(a), len(b)) - start) if start else 0
+    old_part, new_part = a[start:len(a) - same], b[start:len(b) - same]
+    cut = max(len(old_part), len(new_part)) > COMPARED
+    steps = difflib.SequenceMatcher(
+        None, old_part[:COMPARED], new_part[:COMPARED], False).get_opcodes()
+    if cut and len(steps) > 1 and steps[-1][0] != "equal":
+        steps.pop()  # only the place where we cut, not a real difference
+    for tag, *ends in steps:
         a1, a2, b1, b2 = (start + end for end in ends)
         if tag == "equal":
             continue
@@ -170,7 +175,9 @@ def secret_values(path, text):
         if not SECRET_WORD.search(line):
             # In a file full of secrets even a plain name may have one, but values
             # such as "test" or 8000 would only cut holes in ordinary messages.
-            if is_secret_file(path):
+            if os.path.basename(path) in (".pgpass", ".htpasswd"):
+                values.add(line.rsplit(":", 1)[-1])
+            elif is_secret_file(path):
                 value = assigned.group(2) if assigned else line
                 if len(value) >= 6 and re.search(r"\d", value) and re.search(r"[A-Za-z]", value):
                     values.add(value)

@@ -105,6 +105,10 @@ class RedactTest(unittest.TestCase):
         self.assertIn("correct horse staple",
                       redact.secret_values("a.ini", "password = correct horse staple\n"))
 
+    def test_password_in_a_pgpass_file(self):
+        self.assertEqual(redact.secret_values("/h/.pgpass", "db:5432:shop:bob:correcthorse\n"),
+                         {"correcthorse"})
+
     def test_ordinary_changes_are_still_shown(self):
         self.assertEqual(redact.diff("c.json", '{"tax": 0.18}\n', '{"tax": 0.28}\n'),
                          ['-{"tax": 0.18}', '+{"tax": 0.28}'])
@@ -123,12 +127,17 @@ class RedactTest(unittest.TestCase):
         started = time.monotonic()
         shown = redact.diff("lock.json", lock, lock.replace(".3.0", ".3.1"))
         redact.diff("x.json", one_line, one_line.replace("u7", "v7"))
-        for text in (words, one_line, "conn" * 50000, "." * 200000):
+        for text in (words, one_line, "conn" * 50000, "." * 200000, "http://a:" * 30000):
             redact.holds_secrets("x.txt", text)
             redact.secret_values("x.txt", text)
             redact.text(text)
         self.assertLess(time.monotonic() - started, 10)
         self.assertEqual(shown[:2], ['-"p3": "1.3.0",', '+"p3": "1.3.1",'])
+        rows = [f"row {i}" for i in range(3000)]
+        for new, expected in ((["new", *rows], ["+new"]), (rows[1:], ["-row 0"]),
+                              ([*rows, "new"], ["+new"]), (rows[:-1], ["-row 2999"]),
+                              (["new", *rows[:-1]], ["+new"]), (rows, [])):
+            self.assertEqual(redact.diff("x.txt", "\n".join(rows), "\n".join(new)), expected)
 
     def test_messages_and_commands(self):
         self.assertEqual(redact.text("login failed for hunter2", {"hunter2"}),
