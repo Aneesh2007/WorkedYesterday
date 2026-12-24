@@ -55,6 +55,7 @@ class NoticedTest(ProjectTest):
             self.write("conf", "evil\n")
             report = process.stderr.read()
         self.assertIn("WARNING: conf changed while the command ran", report)
+        self.write("run.sh", "cat conf; chmod 600 conf\n")
         self.assertNotIn("WARNING", self.passes("sh", "run.sh").stderr)
 
     def test_file_gone_that_was_never_read(self):

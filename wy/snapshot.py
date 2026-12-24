@@ -369,7 +369,7 @@ def take(store, argv, trace, duration, previous=None):
     # what the command read.
     run["unsure"] = sorted(
         path for path, entry in run["files"].items() if entry.get("project")
-        and entry["ctime"] > finished - duration and path not in trace.writes)
+        and entry["mtime"] > (finished - duration) * 1e9 and path not in trace.writes)
     store.save_index()
     store.save_run(run)
     if len(os.listdir(os.path.join(store.dir, "runs"))) > MAX_RUNS:
