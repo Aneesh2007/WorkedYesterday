@@ -23,6 +23,7 @@ This file is used twice: imported by wy, and run as a script inside the namespac
 """
 
 import ctypes
+import errno
 import json
 import os
 import re
@@ -33,6 +34,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import zlib
 from dataclasses import dataclass
 
@@ -54,7 +56,7 @@ def run(argv, cwd, env, edits, keep, writable, network, timeout, key):
 
     edits maps a path to what should be there instead:
         None                                    nothing
-        ["file", mode, object file, label]      this file; key opens the object
+        ["file", mode, object file, label, date]  this file; key opens the object
         ["file", mode], ["folder", mode]        something empty
         ["link", target]                        a symbolic link
         ["mode", mode]                          the same, with other permissions
@@ -64,7 +66,7 @@ def run(argv, cwd, env, edits, keep, writable, network, timeout, key):
     # The instructions hold the key and the environment, so they are passed in a
     # file that exists only in memory and never reaches the disk.
     spec = os.memfd_create("wy-spec")
-    with os.fdopen(spec, "r+b") as f, tempfile.TemporaryFile() as output:
+    with os.fdopen(spec, "r+b") as f:
         f.write(json.dumps({
             "argv": argv, "cwd": cwd, "env": env, "edits": edits, "key": key.hex(),
             "keep": keep, "writable": writable, "ready": ready_write,
@@ -73,10 +75,19 @@ def run(argv, cwd, env, edits, keep, writable, network, timeout, key):
         try:
             process = subprocess.Popen(
                 [sys.executable, "-I", "-S", "-B", os.path.abspath(__file__), str(spec)],
-                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 pass_fds=[ready_write, spec], start_new_session=True)
         finally:
             os.close(ready_write)
+        # Keep only the end of the output. Some commands never stop printing.
+        tail = bytearray()
+
+        def collect():
+            while chunk := process.stdout.read1(OUTPUT_TAIL):
+                tail.extend(chunk)
+                del tail[:-OUTPUT_TAIL]
+        reader = threading.Thread(target=collect, daemon=True)
+        reader.start()
         try:
             code = process.wait(timeout)
         except subprocess.TimeoutExpired:
@@ -89,12 +100,14 @@ def run(argv, cwd, env, edits, keep, writable, network, timeout, key):
             process.wait()
         with os.fdopen(ready_read) as ready:
             started = ready.read() == "ok"
-        output.seek(max(0, output.seek(0, os.SEEK_END) - OUTPUT_TAIL))
-        text = output.read().decode("utf-8", "replace")
+        reader.join()
+        process.stdout.close()
+        text = tail.decode("utf-8", "replace")
     if not started:
         hint = ("\n\nThis system does not let ordinary users create namespaces. On Ubuntu, "
                 "allow it\nwith: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0"
-                if "Operation not permitted" in text or "Permission denied" in text else "")
+                if "could not undo" not in text and re.search(
+                    "Operation not permitted|Permission denied", text) else "")
         raise SandboxError("could not set up the sandbox:\n" + text.strip() + hint)
     return Result(code, text)
 
@@ -105,6 +118,7 @@ LIBC = ctypes.CDLL(None, use_errno=True)
 CLONE_NEWNS, CLONE_NEWUSER, CLONE_NEWNET = 0x20000, 0x10000000, 0x40000000
 CLONE_NEWIPC, CLONE_NEWPID = 0x8000000, 0x20000000
 PR_SET_PDEATHSIG = 1
+JOIN_SESSION_KEYRING = 1
 ENDPOINTS = (stat.S_IFSOCK, stat.S_IFIFO)  # files with another program behind them
 COPY_LIMIT = 5 * 1024 * 1024
 MS_BIND, MS_REC, MS_PRIVATE = 0x1000, 0x4000, 0x40000
@@ -173,10 +187,13 @@ def isolate(writable, private):
         raise RuntimeError(f"could not hide other processes ({error.strerror}). "
                            "wy prove does not work inside most containers.")
     needed = [os.path.realpath(path) for path in writable]
-    if private:
-        writable = writable + [entry.path for entry in os.scandir("/") if entry.is_dir(
-            follow_symlinks=False) and entry.name not in ("dev", "proc", "sys")]
+    # The project gets an overlay of its own, inside the one of its top folder. An overlay
+    # cannot change files below a folder of another user, except at its own root.
     roots = overlay_roots(writable)
+    if private:
+        top = [entry.path for entry in os.scandir("/") if entry.is_dir(follow_symlinks=False)
+               and entry.name not in ("dev", "proc", "sys")]
+        roots = top + [root for root in roots if root not in top]
     # Hold each real folder open: an outer overlay may hide an inner one.
     handles = [os.open(root, os.O_PATH) for root in roots]
     points = mount_points()
@@ -186,6 +203,8 @@ def isolate(writable, private):
     syscall_mount("tmpfs", "/dev/shm", "tmpfs", 0)
     if os.path.isdir("/dev/mqueue"):
         syscall_mount("mqueue", "/dev/mqueue", "mqueue", 0)
+    # New terminals work, and the user's open ones are out of reach.
+    syscall_mount("devpts", "/dev/pts", "devpts", 0, "newinstance,ptmxmode=0666,mode=620")
     layers = tempfile.mkdtemp(dir="/dev/shm")
     try:
         os.setxattr(layers, "user.wy", b"1")
@@ -210,6 +229,8 @@ def isolate(writable, private):
             syscall_mount("tmpfs", root, "tmpfs", 0)  # such as /root: leave it empty
     for handle in handles:
         os.close(handle)
+    if os.path.isdir("/run/WSL"):  # the way to start Windows programs, which no sandbox holds
+        syscall_mount("tmpfs", "/run/WSL", "tmpfs", 0)
     return roots
 
 
@@ -220,7 +241,7 @@ def cover(source, target, layers, points, private):
     # The kernel refuses to overlay a folder with another mount inside it.
     # Start from an empty folder and bring each entry in separately.
     entries = list(os.scandir(source))
-    mode = os.stat(source).st_mode & 0o7777
+    mode = folder_mode(source)
     syscall_mount("tmpfs", target, "tmpfs", 0, f"mode={mode:o}")
     for entry in entries:
         inside = os.path.join(target, entry.name)
@@ -259,12 +280,20 @@ def bring_in(entry, source, target, layers, points, private):
             syscall_mount(source, target, None, MS_BIND)
 
 
+def folder_mode(folder):
+    """The permissions for our copy. The copy belongs to the user, so if the real folder
+    does not, the user must not gain the right to write there."""
+    # Everything is read-only by now, but the kernel checks the permissions first.
+    denied = LIBC.access(os.fsencode(folder), os.W_OK) and ctypes.get_errno() == errno.EACCES
+    return stat.S_IMODE(os.stat(folder).st_mode) & (~0o222 if denied else 0o7777)
+
+
 def overlay(lower, target, layers):
     layer = tempfile.mkdtemp(dir=layers)
     upper, work = os.path.join(layer, "upper"), os.path.join(layer, "work")
     os.mkdir(upper)
     os.mkdir(work)
-    os.chmod(upper, os.stat(lower).st_mode & 0o7777)
+    os.chmod(upper, folder_mode(lower))
     syscall_mount("overlay", target, "overlay", 0,
                   f"lowerdir={lower},upperdir={upper},workdir={work},userxattr")
 
@@ -281,6 +310,8 @@ def apply(edits, keep, roots, box):
     # Deletions first, in case a folder is being replaced by a file.
     for path, target in sorted(edits.items(), key=lambda e: (e[1] is not None, e[0])):
         folder = os.path.realpath(os.path.dirname(path))
+        if not os.path.isdir(folder) and target is None:
+            continue
         if not any((folder + "/").startswith(root + "/") for root in roots):
             raise RuntimeError(f"refusing to change {path}: it is outside the sandbox")
         if target and target[0] == "mode":
@@ -300,7 +331,10 @@ def apply(edits, keep, roots, box):
                 folder = os.path.dirname(folder)
             continue
         kind, detail, *saved = target
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+        except (FileExistsError, NotADirectoryError):
+            continue  # its folder became a file, and this experiment keeps that change
         if kind == "link":
             os.symlink(detail, path)
             continue
@@ -313,6 +347,9 @@ def apply(edits, keep, roots, box):
                     data = zlib.decompress(box.open(f.read(), saved[1]))
             with open(path, "wb") as f:
                 f.write(data)
+            if len(saved) > 2 and saved[2]:
+                # With a new date, make would take it for newer than what is built from it.
+                os.utime(path, ns=(saved[2], saved[2]))
         os.chmod(path, detail)
 
 
@@ -347,6 +384,9 @@ def main():
     new_user_namespace(0, 0, CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWIPC
                        | (0 if spec["network"] else CLONE_NEWNET))
     die_with_parent()
+    keyctl = {"x86_64": 250, "aarch64": 219}.get(os.uname().machine)
+    if keyctl:  # leave the keyring of the login session, which holds real keys
+        LIBC.syscall(ctypes.c_long(keyctl), JOIN_SESSION_KEYRING, None)
     # Only children enter the new process namespace. The first one is its "init":
     # when it ends, the kernel stops everything the command left running.
     init = os.fork()
@@ -354,7 +394,11 @@ def main():
         os._exit(exit_code_of(init))
     die_with_parent()
     roots = isolate(spec["writable"], private=not spec["network"])
-    apply(spec["edits"], {*spec["keep"], *roots}, roots, crypto.Box(bytes.fromhex(spec["key"])))
+    try:
+        apply(spec["edits"], {*spec["keep"], *roots}, roots,
+              crypto.Box(bytes.fromhex(spec["key"])))
+    except OSError as error:
+        raise RuntimeError(f"could not undo a change to {error.filename}: {error.strerror}")
     if not spec["network"]:
         enable_loopback()
     os.chdir(spec["cwd"])  # step into the overlay; we were still beneath it

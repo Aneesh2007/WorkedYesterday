@@ -128,10 +128,13 @@ Without `--network`:
 - File changes go to memory and are thrown away.
 - The network is off, and local services such as PostgreSQL, Docker and D-Bus can't be
   reached through their socket files. The command also can't see or stop your other
-  processes. Sockets and processes that the command creates itself work normally.
+  processes, open terminals and login keyring. Sockets and processes that the command
+  creates itself work normally.
 - **Not blocked:** hardware in `/dev` that your user may open, such as a serial port or
   a GPU, and connections between a virtual machine and its host (`AF_VSOCK`).
 - A disk that doesn't allow overlays looks empty to the command.
+
+Under WSL, reruns never start Windows programs, because no Linux sandbox can hold them.
 
 With `--network`, reruns can reach the internet and most local services, so they
 **can change a real database**. Use it only if running the command several times is

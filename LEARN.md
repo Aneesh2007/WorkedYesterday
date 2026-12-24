@@ -486,6 +486,12 @@ the command now gets a private **process namespace**, where it sees only its own
 processes. When the first process in it ends, the kernel stops all the others, so
 nothing is left running.
 
+Testers later found four more ways out: another terminal's window (`/dev/pts`), the
+**keyring** in which the kernel keeps login keys, Windows programs under WSL, and output
+without end, which filled the real disk. Each one was a thing we had not thought of as
+"outside". A private view hides only what you remember to put in it, so the honest
+README names what is still open.
+
 **Not a security wall.** The sandbox stops accidents. It isn't built to hold a
 malicious program: a command can still read your files and use hardware in `/dev`.
 
@@ -505,6 +511,9 @@ malicious program: a command can still read your files and use hardware in `/dev
 - `/tmp` is shared. Another program deleted a folder between our listing it and
   mounting it. Checking first and acting later is called a **race condition**.
   The benchmark hit it in 8 of 50 projects; the small tests never did.
+- Our copy of a folder belongs to *you*, even if the real one belongs to root. So a
+  command that is not allowed to write in `/opt` suddenly was, and its failure vanished.
+  Now the copy loses its "write" permission if you could not write to the original.
 - After undoing an added package, an empty `__pycache__` folder remained, and
   Python happily imported the empty package.
 

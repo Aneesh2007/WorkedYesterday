@@ -156,6 +156,50 @@ for path in (os.path.join(sys.argv[1], "own.sock"), "/tmp/wy-own.sock", "\\0wy-o
         self.break_config(f"python3 own.py {self.dir} || exit 9")
         self.assertProven(self.prove(), "file conf: modified")
 
+    def test_folders_of_other_users_stay_closed(self):
+        self.break_config("touch /opt/wy-test /var/tmp/wy-test 2>errors; "
+                          "[ -e /var/tmp/wy-test ] || exit 8; grep -q /opt errors || exit 9")
+        self.addCleanup(lambda: os.path.exists("/var/tmp/wy-test") and os.unlink("/var/tmp/wy-test"))
+        if os.access("/opt", os.W_OK):
+            self.skipTest("this user may write to /opt")
+        self.assertProven(self.prove(), "file conf: modified")
+
+    def test_endless_output_does_not_fill_the_disk(self):
+        self.break_config("")
+        self.write("run.sh", "grep -q good conf || { head -c 300000000 /dev/zero; exit 1; }\n")
+        self.write("conf", "good\n")
+        self.passes("sh", "run.sh")
+        self.write("conf", "evil\n")
+        subprocess.run([sys.executable, os.path.join(ROOT, "bin/wy"), "run", "sh", "run.sh"],
+                       cwd=self.dir, env=self.env, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+        free = lowest = shutil.disk_usage("/tmp").free
+        process = subprocess.Popen([sys.executable, os.path.join(ROOT, "bin/wy"), "prove"],
+                                   cwd=self.dir, env=self.env, stderr=subprocess.PIPE, text=True)
+        while process.poll() is None:
+            lowest = min(lowest, shutil.disk_usage("/tmp").free)
+            time.sleep(.01)
+        with process.stderr:
+            self.assertProven(process.stderr.read(), "file conf: modified")
+        self.assertLess(free - lowest, 100_000_000)
+
+    def test_other_terminals_and_the_login_keyring_are_out_of_reach(self):
+        import pty
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        self.break_config(f"echo hello > {os.ttyname(slave)}; "
+                          "python3 -c 'import pty; pty.openpty()' || exit 9")
+        os.set_blocking(master, False)
+        while True:
+            try:
+                os.read(master, 1000)
+            except BlockingIOError:
+                break
+        self.assertProven(self.prove(), "file conf: modified")
+        with self.assertRaises(BlockingIOError):
+            os.read(master, 1000)
+
     def test_killed_command_reports_the_same_code_as_a_normal_run(self):
         self.write("conf", "good\n")
         self.write("run.sh", "grep -q good conf || kill -9 $$\n")
