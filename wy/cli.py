@@ -93,6 +93,9 @@ def prove_cause(network):
 
     say(f"[wy] Finding out why this fails: {redact.command(bad['argv'])}")
     say("[wy] Experiments run in a sandbox. Your files are not changed.")
+    if network:
+        say("[wy] WARNING: with --network, each rerun can reach the internet and local")
+        say("     services. If this command changes a real database, every rerun does too.")
     started = time.monotonic()
     lab = prove.Lab(store, good, prove.current_state(store, good, bad), network, notify)
     verdict = prove.prove(lab)
@@ -108,7 +111,7 @@ def prove_cause(network):
 
 
 def explain(store, verdict, network, secrets):
-    offline = "" if network else " or needs the network (try: wy prove --network)"
+    offline = "" if network else (" or needs the network\n     or a local service (try: wy prove --network)")
     if verdict.status == "passes":
         say("\n[wy] NOT PROVEN. With nothing undone, the command passes in the sandbox.")
         say(f"     The problem is already fixed, comes and goes,{offline or ' or depends on'}")

@@ -4,12 +4,17 @@ Linux gives each process a view of the file system, called a mount namespace.
 We start a process with a private view and change only that:
 
   1. Make everything read-only.
-  2. Put an overlay on the folders a command may write to. Reads fall through to
-     the real files. Writes, edits and deletions go to a layer held in memory.
+  2. Put an overlay on every folder. Reads fall through to the real files.
+     Writes, edits and deletions go to a layer held in memory.
   3. Undo the chosen changes inside the overlay and run the command.
 
 When the process ends its view disappears, and the memory layer goes with it.
 Paths stay the same as outside, so virtual environments keep working.
+
+The overlay also cuts off local services. A database listens on a socket file, but
+the kernel ties that socket to the real file, and the command sees only the
+overlay's copy of it. Separate namespaces hide the network, other processes and
+shared memory in the same way.
 
 All of this uses kernel calls directly. The `mount` and `unshare` programs differ
 between distributions: Ubuntu 22.04's `mount` has no recursive read-only option.
@@ -21,7 +26,9 @@ import ctypes
 import json
 import os
 import re
+import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -90,6 +97,10 @@ def run(argv, cwd, env, edits, writable, network, timeout, key):
 
 LIBC = ctypes.CDLL(None, use_errno=True)
 CLONE_NEWNS, CLONE_NEWUSER, CLONE_NEWNET = 0x20000, 0x10000000, 0x40000000
+CLONE_NEWIPC, CLONE_NEWPID = 0x8000000, 0x20000000
+PR_SET_PDEATHSIG = 1
+ENDPOINTS = (stat.S_IFSOCK, stat.S_IFIFO)  # files with another program behind them
+COPY_LIMIT = 5 * 1024 * 1024
 MS_BIND, MS_REC, MS_PRIVATE = 0x1000, 0x4000, 0x40000
 SYS_MOUNT_SETATTR = 442  # the same number on every common processor type
 AT_FDCWD, AT_RECURSIVE, ATTR_RDONLY = -100, 0x8000, 1
@@ -143,19 +154,32 @@ def mount_points():
                        line.split()[4]) for line in f]
 
 
-def isolate(writable):
+def isolate(writable, private):
+    """Give this process its own view of the disk. Returns the folders it covers.
+
+    Private means that no local service can be reached. Otherwise only the
+    `writable` folders are covered, and the rest is real but read-only.
+    """
+    syscall_mount("none", "/", None, MS_REC | MS_PRIVATE)
+    try:
+        syscall_mount("proc", "/proc", "proc", 0)  # shows only our own processes
+    except OSError as error:
+        raise RuntimeError(f"could not hide other processes ({error.strerror}). "
+                           "wy prove does not work inside most containers.")
+    needed = [os.path.realpath(path) for path in writable]
+    if private:
+        writable = writable + [entry.path for entry in os.scandir("/") if entry.is_dir(
+            follow_symlinks=False) and entry.name not in ("dev", "proc", "sys")]
     roots = overlay_roots(writable)
     # Hold each real folder open: an outer overlay may hide an inner one.
     handles = [os.open(root, os.O_PATH) for root in roots]
     points = mount_points()
 
-    def has_mount_inside(path):
-        return any(point.startswith(path.rstrip("/") + "/") for point in points)
-
-    syscall_mount("none", "/", None, MS_REC | MS_PRIVATE)
     set_read_only("/", True, recursive=True)
     set_read_only("/proc", False)
     syscall_mount("tmpfs", "/dev/shm", "tmpfs", 0)
+    if os.path.isdir("/dev/mqueue"):
+        syscall_mount("mqueue", "/dev/mqueue", "mqueue", 0)
     layers = tempfile.mkdtemp(dir="/dev/shm")
     try:
         os.setxattr(layers, "user.wy", b"1")
@@ -165,45 +189,68 @@ def isolate(writable):
         raise RuntimeError("this kernel is too old: wy prove needs Linux 6.6 or newer "
                            f"(this is {os.uname().release})")
 
+    if private:
+        # The two folders that get no overlay may hold sockets as well.
+        for entry in [*os.scandir("/"), *os.scandir("/dev")]:
+            if stat.S_IFMT(entry.stat(follow_symlinks=False).st_mode) in ENDPOINTS:
+                syscall_mount("/dev/null", entry.path, None, MS_BIND)
     for root, handle in zip(roots, handles):
-        real = f"/proc/self/fd/{handle}"
-        if not has_mount_inside(root):
-            overlay(real, root, layers)
-            continue
-        # The kernel refuses to overlay a folder with another mount inside it.
-        # Start from an empty folder and bring each entry in separately.
-        entries = list(os.scandir(real))
-        mode = os.stat(real).st_mode & 0o7777
-        syscall_mount("tmpfs", root, "tmpfs", 0, f"mode={mode:o}")
-        for entry in entries:
-            source, target = f"{real}/{entry.name}", os.path.join(root, entry.name)
-            try:
-                bring_in(entry, source, target, layers, has_mount_inside(target))
-            except FileNotFoundError:
-                # Shared folders are busy: another program just deleted this one.
-                if os.path.isdir(target):
-                    os.rmdir(target)
-                elif os.path.lexists(target):
-                    os.unlink(target)
+        try:
+            cover(f"/proc/self/fd/{handle}", root, layers, points, private)
+        except OSError as error:
+            if any((path + "/").startswith(root + "/") for path in needed):
+                raise RuntimeError(f"could not make a private copy of {root}: "
+                                   f"{error.strerror}")
+            syscall_mount("tmpfs", root, "tmpfs", 0)  # such as /root: leave it empty
     for handle in handles:
         os.close(handle)
     return roots
 
 
-def bring_in(entry, source, target, layers, mount_inside):
-    if entry.is_symlink():
+def cover(source, target, layers, points, private):
+    """Show the folder `source` at `target`, with every write kept in memory."""
+    if not any(point.startswith(target + "/") for point in points):
+        return overlay(source, target, layers)
+    # The kernel refuses to overlay a folder with another mount inside it.
+    # Start from an empty folder and bring each entry in separately.
+    entries = list(os.scandir(source))
+    mode = os.stat(source).st_mode & 0o7777
+    syscall_mount("tmpfs", target, "tmpfs", 0, f"mode={mode:o}")
+    for entry in entries:
+        inside = os.path.join(target, entry.name)
+        try:
+            bring_in(entry, f"{source}/{entry.name}", inside, layers, points, private)
+        except FileNotFoundError:
+            # Shared folders are busy: another program just deleted this one.
+            if os.path.isdir(inside):
+                os.rmdir(inside)
+            elif os.path.lexists(inside):
+                os.unlink(inside)
+
+
+def bring_in(entry, source, target, layers, points, private):
+    info = entry.stat(follow_symlinks=False)
+    kind = stat.S_IFMT(info.st_mode)
+    if kind == stat.S_IFLNK:
         os.symlink(os.readlink(source), target)
-    elif entry.is_dir():
+    elif kind == stat.S_IFDIR:
         os.mkdir(target)
         try:
-            if mount_inside:
-                raise OSError
-            overlay(source, target, layers)
-        except OSError:  # a nested mount, or no permission: read-only view
-            syscall_mount(source, target, None, MS_BIND | MS_REC)
+            cover(source, target, layers, points, private)
+        except FileNotFoundError:
+            raise
+        except OSError:  # no permission, or a disk that does not allow overlays
+            if not private:
+                syscall_mount(source, target, None, MS_BIND | MS_REC)
+            # else it stays empty: a real folder could hold a socket
+    elif kind == stat.S_IFIFO:
+        os.mkfifo(target, stat.S_IMODE(info.st_mode))
     else:
         open(target, "w").close()
-        syscall_mount(source, target, None, MS_BIND)
+        if kind == stat.S_IFREG and info.st_size <= COPY_LIMIT and os.access(source, os.R_OK):
+            shutil.copy2(source, target)  # a real copy can be edited and deleted
+        elif kind != stat.S_IFSOCK:
+            syscall_mount(source, target, None, MS_BIND)
 
 
 def overlay(lower, target, layers):
@@ -277,14 +324,25 @@ def main():
     with os.fdopen(int(sys.argv[1])) as f:  # closed here, so the command never sees it
         spec = json.load(f)
     uid, gid = os.geteuid(), os.getegid()
-    # Changing mounts needs root, so look like root inside a private namespace.
-    new_user_namespace(0, 0, CLONE_NEWNS | (0 if spec["network"] else CLONE_NEWNET))
-    roots = isolate(spec["writable"])
+    # Changing mounts needs root, so look like root inside private namespaces.
+    new_user_namespace(0, 0, CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWIPC
+                       | (0 if spec["network"] else CLONE_NEWNET))
+    # Only children enter the new process namespace. The first one is its "init":
+    # when it ends, the kernel stops everything the command left running.
+    init = os.fork()
+    if init:
+        os._exit(exit_code_of(init))
+    LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGKILL)  # end with wy if it runs out of time
+    roots = isolate(spec["writable"], private=not spec["network"])
     apply(spec["edits"], roots, crypto.Box(bytes.fromhex(spec["key"])))
     if not spec["network"]:
         enable_loopback()
     os.chdir(spec["cwd"])  # step into the overlay; we were still beneath it
-    new_user_namespace(uid, gid)  # and become the real user again
+    # Init cannot be killed from inside, so the command must not be init itself.
+    command = os.fork()
+    if command:
+        os._exit(exit_code_of(command))
+    new_user_namespace(uid, gid)  # become the real user again
     # Python ignores these signals, and a program we start would inherit that.
     for name in (signal.SIGPIPE, signal.SIGXFSZ):
         signal.signal(name, signal.SIG_DFL)
@@ -295,6 +353,15 @@ def main():
     except OSError as error:
         print(f"{spec['argv'][0]}: {error.strerror}", flush=True)
         os._exit(127)
+
+
+def exit_code_of(child):
+    """Wait for child, and return its exit code as a shell would report it."""
+    while True:
+        pid, status = os.wait()  # also collects orphans, which init inherits
+        if pid == child:
+            code = os.waitstatus_to_exitcode(status)
+            return code if code >= 0 else 128 - code
 
 
 if __name__ == "__main__":

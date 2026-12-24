@@ -408,13 +408,40 @@ real disk            conf (new)   app.py   run.sh   only ever read
 A deletion is stored as a "whiteout" marker in the top layer. When the command
 ends, the memory is freed and the experiment never happened.
 
-Everything else is made read-only, and the network is switched off so a rerun
-can't send a second payment or change a shared database. Use
-`wy prove --network` if the command needs it.
+The network is switched off too, so a rerun can't send a second payment. Use
+`wy prove --network` if the command needs it, but then every rerun is real.
+
+### The hole we missed: socket files
+
+The first version put overlays only on your project, home and `/tmp`, and made the rest
+read-only. That looked safe, but a test server in `/run` was reached 6 times by one
+`wy prove`. PostgreSQL and Docker listen on such files, so a rerun could have
+changed a real database.
+
+Two facts explain it. A network namespace separates network *addresses*, but a
+**Unix socket** is found by its *file path*. And read-only means you can't change
+the file. It doesn't stop you from talking to the program behind it.
+
+We tried three designs against real servers:
+
+| Design | `/run` | Home folder | Command's own sockets |
+|---|---|---|---|
+| Refuse all Unix sockets (a seccomp filter) | blocked | blocked | **broken** |
+| Hide `/run` behind an empty folder | blocked | **reached** | work |
+| Put an overlay on every folder | blocked | blocked | work |
+
+The third works because the kernel ties a listening socket to the real file (its
+**inode**). In an overlay, the command sees a copy with a different inode, and
+nobody is listening on that one, so it gets "Connection refused". Ordinary files
+still read normally. Named pipes are cut off in the same way.
+
+While testing this we found that a rerun could also `kill` your real programs. So
+the command now gets a private **process namespace**, where it sees only its own
+processes. When the first process in it ends, the kernel stops all the others, so
+nothing is left running.
 
 **Not a security wall.** The sandbox stops accidents. It isn't built to hold a
-malicious program: a command can still read your files, and it can talk to local
-services through socket files, such as Docker or a local database.
+malicious program: a command can still read your files and use hardware in `/dev`.
 
 ### Bugs that only real runs revealed
 
@@ -435,6 +462,11 @@ services through socket files, such as Docker or a local database.
 **Try it.** Run `test_destructive_command_cannot_touch_real_files` in
 `tests/test_prove_limits.py`. Its script runs `rm -rf precious`. Explain why the
 real folder survives.
+
+Then open `isolate` in `wy/sandbox.py`, change `if private:` to `if False:` where the
+folders in `/` are added, and run `python3 tests/test_prove_isolation.py` with
+`PYTHONPATH=.:tests`. Which test fails, and which folders does it list? Undo it
+afterwards.
 
 ---
 

@@ -100,6 +100,19 @@ Your own command's output is shown unchanged.
 
 ## How safe is `wy prove`?
 
-It reruns your command several times. File changes go to memory and are thrown
-away, and the network is off unless you pass `--network`. It protects against
-accidents, not against malicious programs.
+It reruns your command several times. It protects against accidents, not against
+malicious programs.
+
+Without `--network`:
+
+- File changes go to memory and are thrown away.
+- The network is off, and local services such as PostgreSQL, Docker and D-Bus can't be
+  reached through their socket files. The command also can't see or stop your other
+  processes. Sockets and processes that the command creates itself work normally.
+- **Not blocked:** hardware in `/dev` that your user may open, such as a serial port or
+  a GPU, and connections between a virtual machine and its host (`AF_VSOCK`).
+- A disk that doesn't allow overlays looks empty to the command.
+
+With `--network`, reruns can reach the internet and most local services, so they
+**can change a real database**. Use it only if running the command several times is
+harmless. Sockets in your home folder, the project and `/tmp` stay blocked.
