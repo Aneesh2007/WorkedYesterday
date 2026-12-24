@@ -188,8 +188,8 @@ def text(value, secrets=()):
     if len(value) > MAX_MESSAGE:
         value = value[:MAX_MESSAGE] + "..."
     for secret in sorted(secrets, key=len, reverse=True):
-        # A short one such as "user" could be part of a longer, harmless word.
-        edge = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
+        # A short one such as "test" could be part of a harmless name, like test_app.
+        edge = r"(?<![\w-])", r"(?![\w-])"
         before, after = edge if len(secret) < 8 else ("", "")
         value = re.sub(before + re.escape(secret) + after, HIDDEN, value)
     value = PASSWORD_IN_URL.sub(rf"\1{HIDDEN}@", value)

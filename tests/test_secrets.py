@@ -94,6 +94,7 @@ class RedactTest(unittest.TestCase):
             self.assertEqual(redact.text(same), same)
         self.assertEqual(redact.secret_values(".env", "MODE=test\nPORT=8000\nLANG=python\n"), set())
         self.assertEqual(redact.text("latest user", {"test", "user"}), "latest ***")
+        self.assertEqual(redact.text("in test_app.py::test_x", {"test"}), "in test_app.py::test_x")
 
     def test_known_secrets_are_found_in_every_notation(self):
         for name, text in (("a.ini", "password = hunter2 # old\n"), ("a.yaml", "passwords:\n  - hunter2\n"),
