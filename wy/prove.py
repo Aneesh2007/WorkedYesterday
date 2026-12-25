@@ -23,6 +23,8 @@ ERROR_TYPE = re.compile(r"((?:\w+\.)*\w*(?:Error|Exception|Exit|Interrupt))\b")
 # Errors that come from the sandbox: files on an overlay cannot do everything.
 SANDBOX_LIMIT = re.compile("Invalid cross-device link|Device or resource busy|"
                            "Value too large for defined data type|Bad owner or permissions")
+# What Python's input() says when nobody is there to type an answer.
+NO_ANSWER = "EOF when reading a line"
 MAX_COMBINED = 6  # changes of which we try every combination
 # Errors that may come from being cut off from a service.
 NO_CONNECTION = re.compile(r"refused|unreachable|unavailable|resol(?:ve|ution)|not known"
@@ -63,7 +65,7 @@ class Cause:
 
 @dataclass
 class Verdict:
-    status: str     # proven, passes, flaky, unrestorable, different, services, limited
+    status: str     # proven, passes, flaky, unrestorable, different, services, limited, input
     causes: list = field(default_factory=list)
     skipped: list = field(default_factory=list)   # (change, reason it can't be undone)
     outcome: Outcome = None
@@ -340,17 +342,23 @@ def prove(lab):
     if any(o.passed for o in failing):
         return verdict("flaky")
     # And the failure must be the one that was recorded, not one of the sandbox's own.
+    if lab.bad["exit_code"] not in [o.exit_code for o in failing] and unanswered(lab, failing):
+        return verdict("input")
     if lab.bad["exit_code"] not in [o.exit_code for o in failing]:
         return verdict("different", failing[-1])
     if lab.unknown:
         return verdict("services", services=lab.unknown)
     passing = [lab.run([], repeat=True) for _ in range(2)]
     if not any(o.passed for o in passing):
+        if unanswered(lab, passing):
+            return verdict("input")
         return verdict("unrestorable", passing[-1])
     if not all(o.passed for o in passing):
         return verdict("flaky")
     lab.usual.update(without_numbers(line.rstrip()) for o in passing
                      for line in o.output.splitlines())
+    if unanswered(lab, failing):
+        return verdict("input")
     # The last success used the other services too, and passes without them.
     if lab.services and any(map(NO_CONNECTION.search, unusual(lab, failing[0]))):
         return verdict("services", services=lab.services)
@@ -361,6 +369,8 @@ def prove(lab):
             causes = find_causes(lab, same, failing)
             causes, all_needed = drop_innocent(lab, causes)
             confirm(lab, causes)
+            if unanswered(lab, lab.seen.values()):
+                return verdict("input")
             return verdict("proven", causes=causes, all_needed=all_needed,
                            services=lab.services)
         except Unclear:
@@ -368,6 +378,12 @@ def prove(lab):
         except GiveUp as reason:
             return verdict(*reason.args)
     return verdict("flaky")
+
+
+def unanswered(lab, outcomes):
+    """Did an experiment fail only because nobody typed an answer? The user did."""
+    return not lab.bad.get("empty_input") and any(
+        NO_ANSWER in line for o in outcomes if not o.passed for line in unusual(lab, o))
 
 
 def unusual(lab, outcome):

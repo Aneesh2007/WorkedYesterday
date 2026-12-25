@@ -155,7 +155,12 @@ unchanged.
 
 ## How safe is `wy prove`?
 
-It reruns your command several times, with empty input. It protects against accidents, not
+It reruns your command several times, with empty input. If your program asks a question
+with Python's `input()`, `wy` can't answer it, so put the answer inside the command:
+`wy run sh -c 'echo 10 | python3 app.py'`. Other programs that wait for typing may fail
+without a clear reason. The same advice works for them.
+
+It protects against accidents, not
 against malicious programs.
 
 Without `--network`:

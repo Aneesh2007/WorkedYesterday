@@ -347,6 +347,14 @@ class Store:
                      and r["argv"] == argv and r["cwd"] == cwd), None)
 
 
+def empty_input():
+    """Did the command get nothing to read, just like in an experiment?"""
+    try:
+        return os.path.samestat(os.fstat(0), os.stat(os.devnull))
+    except OSError:  # no standard input at all
+        return False
+
+
 def take(store, argv, trace, duration, previous=None):
     """Turn a Trace into a saved run."""
     store.prepare()
@@ -357,6 +365,7 @@ def take(store, argv, trace, duration, previous=None):
         "argv": argv,
         "cwd": os.getcwd(),
         "exit_code": trace.exit_code,
+        "empty_input": empty_input(),
         "services": sorted(trace.services),
         "wrote_in": sorted(trace.wrote_in),
         "written": sorted(p for p in trace.writes if os.path.lexists(p)),

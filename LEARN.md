@@ -783,7 +783,16 @@ explain the failure you get.
   prove` can compare only the exit code. If the sandbox breaks a command in its own way
   with the same exit code, and hides the reason, the proof can be wrong. A command that
   looks for another running program with `pgrep` is an example.
-- **Repeat what you typed or piped into a command.** In an experiment the input is empty.
+- **Repeat what you typed or piped into a command.** In an experiment the input is empty, so
+  Python's `input()` stops with `EOFError: EOF when reading a line`. EOF means "end of file":
+  there is nothing left to read. `wy` recognises this message and refuses to blame anything.
+  Before that, it could call a harmless new `input()` a proven cause, because the experiment
+  failed where a real person had answered. The way out is to make the answer part of the
+  command.
+
+  **Try it.** Write `a = int(input())` and `print(a)` in `ask.py`. Record
+  `wy run python3 ask.py`, change `a` to `b` in the last line, run it again, and try
+  `wy prove`. Then follow the advice that it prints.
 - **Notice a different command.** `pytest` and `pytest -v` have separate histories.
 - **Prove anything on an older kernel.** That needs Linux 6.6 or newer (`uname -r`).
 

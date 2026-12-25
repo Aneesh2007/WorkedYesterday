@@ -1,6 +1,7 @@
 """The command line: wy run, wy prove, wy log, wy show, wy clean."""
 
 import os
+import shlex
 import sys
 import time
 
@@ -121,7 +122,7 @@ def prove_cause(network):
     verdict = prove.prove(lab)
     if live:
         print("\r\033[K", end="", file=sys.stderr)
-    explain(store, verdict, network, lab.secrets)
+    explain(store, verdict, network, lab.secrets, bad["argv"])
     bad["verdict"] = [describe(c, store.root)
                       for cause in verdict.causes for c in cause.fixes or cause.changes]
     store.save_run(bad)
@@ -130,7 +131,7 @@ def prove_cause(network):
     return 0 if verdict.status == "proven" else 1
 
 
-def explain(store, verdict, network, secrets):
+def explain(store, verdict, network, secrets, argv):
     offline = "" if network else (" or needs the network\n     or a local service (try: wy prove --network)")
     if verdict.status == "passes":
         say("\n[wy] NOT PROVEN. With nothing undone, the command passes in the sandbox.")
@@ -150,6 +151,13 @@ def explain(store, verdict, network, secrets):
         for name in verdict.services[:5]:
             say(f"       {redact.text(name)}")
         say("     Try: wy prove --network")
+    elif verdict.status == "input":
+        piped = shlex.quote(f"echo YOUR-ANSWER | {redact.command(argv)}")
+        say("\n[wy] NOT PROVEN. The command waits for typed input, and nobody types during an")
+        say("     experiment. Make the answer part of the command:")
+        say(f"       wy run sh -c {piped}")
+        say("     Run that once with the code that worked and once with the code that fails.")
+        say("     Then try wy prove again.")
     elif verdict.status == "limited":
         say("\n[wy] NOT PROVEN. The sandbox cannot do something that the command needs:")
         say(f"       {redact.text(verdict.outcome.error, secrets)}")

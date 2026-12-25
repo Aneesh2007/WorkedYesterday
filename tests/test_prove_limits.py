@@ -1,9 +1,12 @@
 """wy prove must not harm real files, and must admit what it cannot prove."""
 import os
+import shlex
 import socket
+import subprocess
+import sys
 import unittest
 
-from harness import ProjectTest
+from harness import ROOT, ProjectTest
 from wy.tracer import find_strace
 
 
@@ -86,6 +89,59 @@ class ProveLimitsTest(ProjectTest):
         # Python ignores SIGPIPE. If the command inherited that, `yes` would complain.
         self.break_config("[ -z \"$( (yes | head -1 >/dev/null) 2>&1 )\" ] || exit 6")
         self.assertProven(self.prove(), "file conf: modified")
+
+    def typed(self, script, answer="10\n"):
+        """Run a Python script as a user who types the answer."""
+        self.write("ask.py", script)
+        return subprocess.run([sys.executable, os.path.join(ROOT, "bin/wy"), "run", "python3",
+                               "ask.py"], cwd=self.dir, env=self.env, input=answer, text=True,
+                              capture_output=True).returncode
+
+    def test_command_that_waits_for_typing(self):
+        self.assertEqual(self.typed("a = int(input())\nprint(a)\n"), 0)
+        self.assertEqual(self.typed("a = int(input())\nprint(b)\n"), 1)
+        report = self.prove()
+        self.assertIn("NOT PROVEN. The command waits for typed input", report)
+        self.assertNotIn("--network", report)
+        advice = next(line for line in report.splitlines() if "wy run" in line)
+        command = shlex.split(advice.replace("YOUR-ANSWER", "10"))[1:]
+        self.write("ask.py", "a = int(input())\nprint(a)\n")
+        self.passes(*command[1:])
+        self.write("ask.py", "a = int(input())\nprint(b)\n")
+        self.fails(*command[1:])
+        report = self.prove()
+        self.assertProven(report, "file ask.py: modified")
+        self.assertIn("name 'b' is not defined", report)
+
+    def test_new_question_is_not_blamed_for_another_failure(self):
+        # Asking a question is harmless when somebody answers it. Only conf is to blame.
+        script = "import helper\nassert open('conf').read() == 'good\\n', 'bad conf'\n"
+        ask, check = script.splitlines(keepends=True)
+        for script in (ask + check, check + ask):
+            with self.subTest(script=script):
+                self.write("helper.py", "")
+                self.write("conf", "good\n")
+                self.assertEqual(self.typed(script), 0)
+                self.write("helper.py", "answer = input()\n")
+                self.assertEqual(self.typed(script), 0)
+                self.write("helper.py", "")
+                self.assertEqual(self.typed(script), 0)
+                self.write("helper.py", "answer = input()\n")
+                self.write("conf", "evil\n")
+                self.assertEqual(self.typed(script), 1)
+                report = self.prove()
+                self.assertNotIn("PROVEN CAUSE", report)
+                self.assertIn("waits for typed input", report)
+
+    def test_failure_from_input_that_was_really_empty(self):
+        self.write("ask.py", "print(1)\n")
+        self.passes("python3", "ask.py")
+        self.write("ask.py", "print(input())\n")
+        subprocess.run([sys.executable, os.path.join(ROOT, "bin/wy"), "run", "python3", "ask.py"],
+                       cwd=self.dir, env=self.env, stdin=subprocess.DEVNULL, capture_output=True)
+        report = self.prove()
+        self.assertProven(report, "file ask.py: modified")
+        self.assertIn("EOF when reading a line", report)
 
     def test_flaky_command(self):
         # The result depends on the clock, so identical runs disagree.
