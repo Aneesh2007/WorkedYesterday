@@ -157,11 +157,12 @@ for path in (os.path.join(sys.argv[1], "own.sock"), "/tmp/wy-own.sock", "\\0wy-o
         self.assertProven(self.prove(), "file conf: modified")
 
     def test_folders_of_other_users_stay_closed(self):
-        self.break_config("touch /opt/wy-test /var/tmp/wy-test 2>errors; "
-                          "[ -e /var/tmp/wy-test ] || exit 8; grep -q /opt errors || exit 9")
+        # Not /opt: on GitHub's machines everyone may write there.
+        if os.access("/etc", os.W_OK):
+            self.skipTest("root may write everywhere")
         self.addCleanup(lambda: os.path.exists("/var/tmp/wy-test") and os.unlink("/var/tmp/wy-test"))
-        if os.access("/opt", os.W_OK):
-            self.skipTest("this user may write to /opt")
+        self.break_config("touch /etc/wy-test /var/tmp/wy-test 2>errors; "
+                          "[ -e /var/tmp/wy-test ] || exit 8; grep -q /etc errors || exit 9")
         self.assertProven(self.prove(), "file conf: modified")
 
     def test_endless_output_does_not_fill_the_disk(self):
