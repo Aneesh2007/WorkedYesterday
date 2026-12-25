@@ -688,7 +688,7 @@ the tool while looking at these same five, so the table is not a fair exam.
 If you study with the exam questions, your grade says little about what you know. So
 for `bench/unseen.py` we chose 15 other upgrades, wrote down each expected answer, and
 committed the list *before* running `wy` on any of them. Then every case ran once. The
-result was 14 of 15, and the README has the table.
+result was 14 of 15, and `bench/README.md` has the table.
 
 The miss teaches more than the 14. `botocore` changed a default, and `s3transfer` was
 upgraded along with it. Undo only `botocore`, and `s3transfer` can't start, so `wy`
